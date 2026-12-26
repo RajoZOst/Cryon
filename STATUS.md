@@ -300,7 +300,7 @@ Not checks, but in `main`:
 
 | Feature | PR | Code | Test |
 |---|---|---|---|
-| Anti-ESP / anti-Nametags (names: one shared fake name, real name on an armor stand that follows the player at vanilla height, 2026-12-20; equipment off by default) | #14 | Merged | Health/effects live tested; requires more testing |
+| Anti-ESP / anti-Nametags (names: one shared fake name, real name on an armor stand that follows the player at vanilla height, 2026-12-20; equipment off by default) | #14 | Merged | Health/effects live tested; requires more testing. From 2026-12-26 (#242): max health, movement speed, health scores and held amounts are hidden too, and a changed value is not sent again (`EspShieldTest`, `LiveShieldTest`) |
 | `/ac menu` | #3, #5 | Merged | Live tested |
 | Sword block fix | #20 | Merged | Requires more testing |
 | Cancel lagged hits (`mitigation.cancel-lagged-hits`, on by default from 2026-12-16) | #55, #310 | Merged | Replay: 0 legit hits dropped in 224 traces; 5-385 hits dropped per Backtrack/FakeLag/LagRange trace. Requires more testing |
@@ -316,7 +316,7 @@ Not checks, but in `main`:
 | ClaudeConfig preset (`/ac preset ClaudeConfig`, menu) | #74 | Merged | The whole corpus is also replayed under ClaudeConfig: 0 legit failures, all cheats raised. Requires more testing |
 | Ban waves (`punishment.ban-wave`, off by default): auto-bans queued, executed together every interval + a random delay, kept across restarts; `/ac banwave`, menu. | #118 | Merged | Unit tests (`BanWaveTest`); requires more testing |
 | `/ac perf` (live usage: packets in/out, main thread per tick; `detail` per check) and the CI guard `PerfGuardTest` (the build fails on an increase in allocation, simulations or relative CPU) | #146 | Merged | Unit tests (`PerfTest`); the CI guard runs on every build. Requires more testing |
-| Alt accounts: fingerprint (brand, mods, `C15` settings, sensitivity from mouse steps, ping, HMAC hash of the IP and /24) compared with banned accounts; staff alarm and `/ac alts <player>` | #228 | Merged | Unit tests (`AltStoreTest`). Requires more testing |
+| Alt accounts: fingerprint (brand, mods, `C15` settings, sensitivity from mouse steps, ping, HMAC hash of the IP and /24) compared with banned accounts; staff alarm and `/ac alts <player>` | #228 | Merged | Unit tests (`AltStoreTest`). Requires more testing. From 2026-12-26 (#242): IPv6 by /64, other settings do not outweigh a shared address, a pile of banned accounts is no shared address |
 | Parallel drains (`drain-threads: auto`): PredictionA, the motion checks, Phase, WallA and InteractA drained on up to 3 worker threads while the main thread waits (world unchanged, same result) | #301 | Merged | `ServerLoadTest`: same fingerprint with 0 and 3 workers; main thread waits 13.7 → 4.7 ms per tick at 200 players. From 2026-12-21: entity scans take turns (`EntityScans`, #144), after a live-test crash with two lanes scanning one chunk. Requires more testing |
 | Kernel TCP on all setups (`kernel-tcp: auto\|off`, `/ac net`): BlinkG and PingSpoofC/D only read the player's own connection; a proxy/host in front is recognised automatically (IP forwarding, private addresses, one IP with two accounts remembered as hashes; no judging before two players have been online from separate IPs) | #170 | PR | Unit tests (`PeerGuardTest`). Requires more testing |
 

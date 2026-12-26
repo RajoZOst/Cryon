@@ -185,14 +185,14 @@ public final class AltService {
             }
             InetSocketAddress socket = player.getAddress();
             InetAddress inet = socket == null ? null : socket.getAddress();
-            // A private or loopback address is a proxy or the same LAN: it says nothing about a home.
-            byte[] address = inet == null || inet.isLoopbackAddress() || inet.isSiteLocalAddress()
-                    || inet.isLinkLocalAddress() || inet.isAnyLocalAddress() ? null : inet.getAddress();
+            byte[] raw = inet == null ? null : inet.getAddress();
+            byte[] address = AddressHasher.tells(raw) ? raw : null;
             AltRecord r = new AltRecord(id);
             r.name = player.getName();
             r.lastMillis = now;
             fill(r, session);
-            long signature = signature(r, address);
+            // With the join in it: an account that comes back is judged and reported again, and its last visit is kept.
+            long signature = signature(r, address) * 31 + since;
             Long last = sent.get(id);
             if (last != null && last == signature) {
                 continue;
