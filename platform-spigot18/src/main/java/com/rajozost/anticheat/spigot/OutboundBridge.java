@@ -6,6 +6,7 @@ import com.rajozost.anticheat.core.perf.Perf;
 import com.rajozost.anticheat.core.tracking.Fireballs;
 import com.github.retrooper.packetevents.event.PacketListener;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
+import com.github.retrooper.packetevents.event.UserDisconnectEvent;
 import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.netty.channel.ChannelHelper;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
@@ -96,6 +97,11 @@ final class OutboundBridge implements PacketListener {
     }
 
     @Override
+    public void onUserDisconnect(UserDisconnectEvent event) {
+        shield.forget(event.getUser());
+    }
+
+    @Override
     public void onPacketSend(PacketSendEvent event) {
         long t0 = System.nanoTime();
         try {
@@ -121,6 +127,8 @@ final class OutboundBridge implements PacketListener {
         if (session == null) {
             if (type == PacketType.Play.Server.CHUNK_DATA || type == PacketType.Play.Server.MAP_CHUNK_BULK) {
                 sessions.chunkUnseen(event.getUser());
+            } else {
+                shield.beforeSession(event, type);
             }
             return;
         }

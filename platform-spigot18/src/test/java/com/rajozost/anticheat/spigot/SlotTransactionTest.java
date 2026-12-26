@@ -16,6 +16,7 @@ import com.rajozost.anticheat.core.check.CheckConfig;
 import com.rajozost.anticheat.core.check.CheckType;
 import com.rajozost.anticheat.core.check.Violation;
 import com.rajozost.anticheat.core.check.badpackets.BadPacketsChecks;
+import com.rajozost.anticheat.core.shield.ShieldSettings;
 import com.rajozost.anticheat.core.version.Protocols;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -30,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
-import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,9 +77,8 @@ class SlotTransactionTest {
         Map<User, Session> users = (Map<User, Session>) byUser.get(sessions);
         users.put(user, session);
         Logger logger = Logger.getAnonymousLogger();
-        logger.setLevel(Level.OFF); // the shield has no settings here
-        bridge = new OutboundBridge(sessions, new EspShield(sessions, null, logger), new PistonMoveLog(),
-                new FailureLog(logger));
+        bridge = new OutboundBridge(sessions, new EspShield(sessions, ShieldSettings::defaults, logger),
+                new PistonMoveLog(), new FailureLog(logger));
         session.register(new BadPacketsChecks(CheckConfig::defaults, raised::add));
         session.packets.markInWorld();
         session.sink().serverJoinGame(now, 1);

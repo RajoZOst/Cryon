@@ -283,6 +283,11 @@ jobs:
         env:
           LIVE_TEST: '1'
         run: ./gradlew :live-test:test --no-daemon -Dlive.scenario=api -Dlive.cache=$HOME/.cache/anticheat-live -Dlive.java=$JAVA_HOME_8_X64/bin/java
+      - name: Live-test af Anti-ESP (hvad en anden klient får at vide)
+        if: ${{ !cancelled() }}
+        env:
+          LIVE_TEST: '1'
+        run: ./gradlew :live-test:test --no-daemon -Dlive.scenario=shield -Dlive.cache=$HOME/.cache/anticheat-live -Dlive.java=$JAVA_HOME_8_X64/bin/java
       - name: Fysik-orakel (vanilla 1.8.8 mod PlayerPhysics)
         if: ${{ !cancelled() }}
         run: ./gradlew :live-test:oracleTest --no-daemon -Dlive.cache=$HOME/.cache/anticheat-live

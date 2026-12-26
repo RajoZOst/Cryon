@@ -2,6 +2,8 @@ package com.rajozost.anticheat.live.net;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /** A growable big-endian byte buffer with the 1.8 protocol's types (VarInt, string, position, item stack). */
@@ -307,47 +309,44 @@ public final class Buf {
         }
     }
 
-    /**
-     * Entity metadata (1.8): reads every entry and returns the flags byte (index 0), or -1 if the packet has none.
-     */
-    public int readMetadataFlags() {
-        int flags = -1;
+    /** Entity metadata (1.8): every entry's value by its index, an item as {@link #readItem}, positions left out. */
+    public Map<Integer, Object> readMetadata() {
+        Map<Integer, Object> entries = new TreeMap<>();
         while (true) {
-            int item = readUnsignedByte();
-            if (item == 0x7F) {
-                return flags;
+            int header = readUnsignedByte();
+            if (header == 0x7F) {
+                return entries;
             }
-            int type = item >> 5;
-            int index = item & 0x1F;
-            switch (type) {
+            int index = header & 0x1F;
+            switch (header >> 5) {
                 case 0:
-                    int b = readByte();
-                    if (index == 0) {
-                        flags = b & 0xFF;
-                    }
+                    entries.put(index, (byte) readByte());
                     break;
                 case 1:
-                    skip(2);
+                    entries.put(index, (short) readShort());
                     break;
                 case 2:
+                    entries.put(index, readInt());
+                    break;
                 case 3:
-                    skip(4);
+                    entries.put(index, readFloat());
                     break;
                 case 4:
-                    readString();
+                    entries.put(index, readString());
                     break;
                 case 5:
-                    readItem();
+                    entries.put(index, readItem());
                     break;
-                case 6:
+                default: // 6 a block position, 7 a rotation
                     skip(12);
                     break;
-                case 7:
-                    skip(12);
-                    break;
-                default:
-                    throw new IllegalStateException("metadata type " + type);
             }
         }
+    }
+
+    /** Entity metadata (1.8): the flags byte (index 0), or -1 if the packet has none. */
+    public int readMetadataFlags() {
+        Object flags = readMetadata().get(0);
+        return flags instanceof Byte ? (Byte) flags & 0xFF : -1;
     }
 }

@@ -24,6 +24,13 @@ class EquipmentSpoofTest {
     }
 
     @Test
+    void aStackIsSentAsOneItem() {
+        assertEquals(1, EquipmentSpoof.amount(16)); // ender pearls
+        assertEquals(1, EquipmentSpoof.amount(1));
+        assertEquals(0, EquipmentSpoof.amount(0), "a stack plugins made empty stays empty");
+    }
+
+    @Test
     void onlyVisualTagsAreKept() {
         assertTrue(EquipmentSpoof.keepRootTag("SkullOwner"));
         assertTrue(EquipmentSpoof.keepRootTag("BlockEntityTag"));

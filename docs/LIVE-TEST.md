@@ -13,6 +13,7 @@ LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=lag -Dlive.java=...       
 LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=vialag -Dlive.java17=...      # 1.12.2-1.21.4 bots, lag, setbacks on
 LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=packetevents -Dlive.java=...  # shaded PacketEvents, /reload
 LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=api -Dlive.java=...           # the API for other plugins
+LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=shield -Dlive.java=...        # what a client is told about others
 LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=humans -Dlive.java=...        # human-like legit bots, corpus
 LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=pvp -Dlive.java=...           # legit PvP, ping, jitter, low fps
 LIVE_TEST=1 ./gradlew :live-test:test -Dlive.scenario=viapvp -Dlive.java17=...      # the same on every newer release
@@ -344,6 +345,12 @@ Profiling the server: async-profiler (`asprof -d 28 -e itimer -i 1ms -t -o colla
 `-Dlive.scenario=api`: LiveHelper's `liveapi` uses Cryon's API as another plugin would ([API.md](API.md)). A flying bot is flagged
 and set back; exempt from `Movement` it is neither; afterwards it is flagged again, and the plugin stops its setbacks and
 then its ban. Every event must come on the main thread.
+
+## Anti-ESP (`LiveShieldTest`)
+
+`-Dlive.scenario=shield`: one bot is hurt, healed and given Health Boost, Speed, Absorption and a stack, with its health on the
+scoreboard before the second bot joins. Both write down every packet about the first one: its own client must be told the
+real values, the other must not be told one of them, nor that one changed ([checks/anti-esp.md](checks/anti-esp.md)).
 
 ## Shaded PacketEvents (`LivePacketEventsTest`)
 

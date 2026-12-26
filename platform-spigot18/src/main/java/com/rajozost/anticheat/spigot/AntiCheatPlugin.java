@@ -197,7 +197,8 @@ public final class AntiCheatPlugin extends JavaPlugin {
         hitHold = PacketEvents.getAPI().getEventManager()
                 .registerListener(new HitHoldBridge(sessions, checks), PacketListenerPriority.MONITOR);
         outbound = PacketEvents.getAPI().getEventManager()
-                .registerListener(new OutboundBridge(sessions, new EspShield(sessions, checks, getLogger()),
+                .registerListener(new OutboundBridge(sessions,
+                                new EspShield(sessions, () -> checks.settings().shield(), getLogger()),
                                 pistonMoves, mainTick.failures()),
                         PacketListenerPriority.MONITOR);
 

@@ -18,8 +18,6 @@ import com.rajozost.anticheat.core.check.phase.PhaseChecks;
 import com.rajozost.anticheat.core.check.prediction.PredictionChecks;
 import com.rajozost.anticheat.core.check.wall.BlockSync;
 import com.rajozost.anticheat.core.check.wall.WallChecks;
-import com.rajozost.anticheat.core.shield.NameTags;
-import com.rajozost.anticheat.core.shield.PlayerEntities;
 import com.rajozost.anticheat.core.strictness.AdaptiveStrictness;
 import com.rajozost.anticheat.core.version.Protocols;
 import com.rajozost.anticheat.core.version.UseRotations;
@@ -106,8 +104,7 @@ public final class Session {
             return markDone;
         }
     };
-    private final PlayerEntities playerEntities = new PlayerEntities();
-    private final NameTags nameTags = new NameTags();
+    private ShieldView shieldView;
     private volatile boolean spoofNames;
 
     /**
@@ -668,14 +665,13 @@ public final class Session {
         return markDone;
     }
 
-    /** Entity ids this client knows as players; network thread only (anti-ESP). */
-    PlayerEntities playerEntities() {
-        return playerEntities;
+    /** What this client was sent of the other players, null before {@link EspShield} needs it; network thread only. */
+    ShieldView shieldView() {
+        return shieldView;
     }
 
-    /** Teams, real names and name stands of other players as this client sees them; network thread only (anti-ESP). */
-    NameTags nameTags() {
-        return nameTags;
+    void shieldView(ShieldView view) {
+        this.shieldView = view;
     }
 
     /**
