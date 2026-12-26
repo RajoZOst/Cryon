@@ -83,6 +83,50 @@ class TimerModernClientTest {
         }
     }
 
+    /**
+     * Behind a proxy with ViaVersion the version comes after the join. Until then the packets that ViaVersion writes for
+     * skipped ticks count as the client's, so a freeze while it loads the world leaves it far ahead of its own ticks:
+     * neither that lead nor the failures it gave count once the version is known.
+     */
+    @Test
+    void aFreezeBeforeTheVersionIsNamedFailsNothing() {
+        for (int protocol : new int[]{110, 340, 767}) {
+            for (long seed = 1; seed <= 60; seed++) {
+                Config c = behindProxy(protocol, seed);
+                c.fps = seed % 2 == 0 ? 200 : 12;
+                c.jitterMs = 40;
+                c.freezePerSecond = 0.6D;
+                c.freezeMinMs = 200;
+                c.freezeMaxMs = 700;
+                c.seconds = 20;
+                c.standsTicks = 1;
+                c.modes = new Mode[]{Mode.WALK, Mode.SPRINT, Mode.SPRINT_JUMP};
+                Result r = ModernTimerSimulation.run(c, seed);
+                assertEquals(0L, r.failed(), "named after " + c.namedAfterMs + " ms, seed " + seed + ", " + c + ": " + r);
+            }
+        }
+    }
+
+    private static Config behindProxy(int protocol, long seed) {
+        Config c = client(new int[]{protocol, 1, 0});
+        c.namedAfterMs = 100 + seed * 997 % 1900;
+        c.pingMs = 20 + seed * 37 % 200;
+        return c;
+    }
+
+    @Test
+    void aFastTimerIsCaughtWhenTheVersionIsNamedLate() {
+        for (int protocol : new int[]{110, 340, 767}) {
+            for (long seed = 1; seed <= 5; seed++) {
+                Config c = behindProxy(protocol, seed);
+                c.timer = 1.05D;
+                c.cheatFromMs = 0;
+                Result r = ModernTimerSimulation.run(c, seed);
+                assertTrue(r.caughtAfter >= 0 && r.caughtAfter <= 40, c + ": " + r);
+            }
+        }
+    }
+
     private static void caught(String cheat, double withinSeconds, Consumer<Config> with) {
         for (int[] kind : CLIENTS) {
             Config c = client(kind);
@@ -227,6 +271,34 @@ class TimerModernClientTest {
         assertEquals(28, timer.excessTicks());
     }
 
+    /**
+     * A server that holds a player with a teleport per tick to one place. The tick after the first answer ends there as
+     * well, still without motion and so in the air, and its packet passes for the answer to the second teleport. The
+     * next tick lands and says so, but only once.
+     */
+    @Test
+    void aPlayerHeldByTeleportsLandsWithAPacketOfItsOwn() {
+        join(404);
+        ctx.clientFlying(t, true, 0.7D, 64.0D, 0.5D, true, 5F, 0F, true);
+        ctx.serverTransaction(t, 0, --tx, false);
+        ctx.serverPlayerPosLook(t, 0.5D, 64.0D, 0.5D, 0F, 0F, HEAD);
+        ctx.serverTransaction(t + 50 * MS, 0, --tx, false);
+        ctx.serverPlayerPosLook(t + 50 * MS, 0.5D, 64.0D, 0.5D, 0F, 0F, HEAD);
+        t += 120 * MS;
+        ctx.clientTransaction(t, 0, (short) (tx + 1), true);
+        ctx.clientFlying(t, true, 0.5D, 64.0D, 0.5D, true, 5F, 0F, false);
+        ctx.clientTransaction(t, 0, tx, true);
+        ctx.clientFlying(t, true, 0.5D, 64.0D, 0.5D, true, 9F, 0F, false);
+        assertEquals(2, ctx.teleportAnswers());
+        ctx.clientFlying(t, false, 0, 0, 0, false, 0F, 0F, true);
+        assertEquals(0, timer.excessTicks(), raised.toString());
+        ctx.clientFlying(t, false, 0, 0, 0, false, 0F, 0F, true);
+        assertEquals(1, timer.excessTicks());
+    }
+
+    /** The relative rotation bits of an {@code S08}: the client keeps its own. */
+    private static final int HEAD = PlayerContext.RELATIVE_YAW | PlayerContext.RELATIVE_PITCH;
+
     @Test
     void eatingWithMoreUsesFails() {
         join(765);
@@ -268,7 +340,7 @@ class TimerModernClientTest {
     void anIdlePacketAfterATeleportIsNoTick() {
         PlayerContext proxied = new PlayerContext(UUID.randomUUID(), "t");
         long[] idle = {0};
-        proxied.addListeners((PlayerContext.IdlePacketListener) (player, nanos) -> idle[0]++);
+        proxied.addListeners((PlayerContext.IdlePacketListener) (player, nanos, onGround) -> idle[0]++);
         proxied.clientVersion(0, 340);
         proxied.serverJoinGame(0, 1);
         proxied.clientFlying(MS, true, 0.5D, 64.0D, 0.5D, true, 0F, 0F, true);
@@ -292,7 +364,7 @@ class TimerModernClientTest {
         assertEquals(3, idle[0]);
         // 1.8 sends one in every idle tick.
         PlayerContext old = new PlayerContext(UUID.randomUUID(), "t");
-        old.addListeners((PlayerContext.IdlePacketListener) (player, nanos) -> idle[0]++);
+        old.addListeners((PlayerContext.IdlePacketListener) (player, nanos, onGround) -> idle[0]++);
         old.clientFlying(MS, false, 0, 0, 0, false, 0F, 0F, false);
         old.clientFlying(50 * MS, false, 0, 0, 0, false, 0F, 0F, false);
         assertEquals(3, idle[0]);

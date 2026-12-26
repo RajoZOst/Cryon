@@ -33,7 +33,8 @@ import java.util.function.Supplier;
  *
  * <p><b>Modern servers</b> read the client's own {@code CLIENT_TICK_END}: nothing is given back. Ticks are as long as
  * {@code /tick} makes them ({@link TickRate}): TimerA counts the shortest length the client may run, TimerB the longest,
- * and a change starts both again as a join does.
+ * and a change starts both again as a join does. So does the version a proxy names after the join: until then the
+ * translator's packets for skipped ticks counted as the client's.
  */
 public final class TimerChecks extends CheckFamily implements PlayerContext.TickListener,
         PlayerContext.TeleportAnswerListener, PlayerContext.TransactionListener, PlayerContext.UseRotationListener,
@@ -58,6 +59,8 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
     /** {@code UseTicks.stillUseRotations} already given back to TimerB. */
     private long seenUseTicks;
     private int seenRateChanges;
+    /** The release the ticks so far were counted as. */
+    private int protocol = Protocols.V1_8;
 
     private boolean started;
     private long lastTickNanos;
@@ -91,9 +94,11 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
             seenRateChanges = rate.changes();
             length.shortest = rate.shortest();
             length.longest = rate.longest();
-            started = false;
-            fast.frames.restart();
-            slow.restart();
+            restart();
+        }
+        if (player.protocol() != protocol) {
+            protocol = player.protocol();
+            restart();
         }
         long gap = nanos - lastTickNanos;
         lastTickNanos = nanos;
@@ -122,6 +127,12 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
         fast.onTick(player, nanos, clock, certainRtt(nanos, room), room);
         slow.onTick(player, nanos, gap, frozen(player, nanos, ack), clock, room, proven);
         longestFrame = 0L;
+    }
+
+    private void restart() {
+        started = false;
+        fast.frames.restart();
+        slow.restart();
     }
 
     /** For at most how long the client stood still before this tick. Idle ticks send nothing, but it still answers. */
@@ -167,8 +178,8 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
     }
 
     @Override
-    public void onIdlePacket(PlayerContext player, long nanos) {
-        extra.onIdlePacket(player, nanos);
+    public void onIdlePacket(PlayerContext player, long nanos, boolean onGround) {
+        extra.onIdlePacket(player, nanos, onGround);
     }
 
     @Override

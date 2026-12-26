@@ -266,7 +266,7 @@ public interface PlayerEvents {
      * clock), or a client that no vanilla one is. The server runs a player tick for each.
      */
     interface IdlePacketListener {
-        void onIdlePacket(PlayerContext player, long nanos);
+        void onIdlePacket(PlayerContext player, long nanos, boolean onGround);
     }
 
     /**

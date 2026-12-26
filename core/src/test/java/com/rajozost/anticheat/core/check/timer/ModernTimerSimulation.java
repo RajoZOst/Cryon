@@ -32,6 +32,11 @@ final class ModernTimerSimulation {
         boolean tickEnd;
         /** ViaVersion's idle task is seen ({@code nms-player-ticking: false}, or a proxy); else the server ticks. */
         boolean filler;
+        /**
+         * Above 0: ViaVersion runs on the proxy, which names the version so long after the join. Until then the client
+         * is a 1.8 one to the checks; what they report until a second later does not count ({@code VersionHold}).
+         */
+        double namedAfterMs;
         double seconds = 120;
         double pingMs = 40;
         double jitterMs = 10;
@@ -59,6 +64,8 @@ final class ModernTimerSimulation {
         /** Right clicks per second while not eating (each a use of its own rotation). */
         double usesPerSecond;
         Mode[] modes = {Mode.IDLE, Mode.WALK, Mode.SPRINT, Mode.SPRINT_JUMP, Mode.SNEAK, Mode.FALL, Mode.TURN};
+        /** Stands still for so many ticks after the join. */
+        int standsTicks = 40;
         /** Jumps every so many ticks and not before; 0: again as soon as it lands. */
         int jumpEvery;
 
@@ -167,13 +174,14 @@ final class ModernTimerSimulation {
     private int reminder;
     private boolean sprinting;
     private Mode mode = Mode.IDLE;
-    private int modeTicks = 40;
+    private int modeTicks;
     private int jumpTick;
     private boolean movedThisTick;
 
     private ModernTimerSimulation(Config config, long seed) {
         this.c = config;
         this.rnd = new Random(seed);
+        this.modeTicks = config.standsTicks;
         this.jumpTick = config.jumpEvery > 0 ? rnd.nextInt(config.jumpEvery) : 0;
     }
 
@@ -288,7 +296,7 @@ final class ModernTimerSimulation {
             }
         }
         boolean dips = c.protocol < 340;
-        double t = 1000;
+        double t = JOIN;
         double last = t;
         double adjustment = 1.0D;
         double syncSpan = 0;
@@ -503,10 +511,17 @@ final class ModernTimerSimulation {
         return out;
     }
 
+    /** When the client joins: its first frame. */
+    private static final double JOIN = 1000;
+
     private Result judge(long ticks) {
         Result r = new Result();
         PlayerContext ctx = new PlayerContext(UUID.randomUUID(), "modern");
-        ctx.clientVersion(0, c.protocol);
+        boolean named = c.namedAfterMs == 0;
+        long countsFrom = named ? 0 : nanos(JOIN + c.namedAfterMs + 1000);
+        if (named) {
+            ctx.clientVersion(0, c.protocol);
+        }
         if (c.tickEnd) {
             ctx.clientTickEnd(0);
         }
@@ -515,6 +530,11 @@ final class ModernTimerSimulation {
         }
         long[] now = {0};
         TimerChecks timer = new TimerChecks(() -> DEFAULTS, v -> {
+            if (now[0] < countsFrom) {
+                return;
+            }
+            r.failedA += v.check == CheckType.TIMER_A ? 1 : 0;
+            r.failedB += v.check == CheckType.TIMER_B ? 1 : 0;
             if (v.confirmed) {
                 r.flags++;
                 if (r.caughtAfter < 0) {
@@ -538,12 +558,16 @@ final class ModernTimerSimulation {
                 }
             }
             now[0] = nanos(e.at);
+            if (!named && e.at >= JOIN + c.namedAfterMs) {
+                named = true;
+                ctx.clientVersion(now[0], c.protocol);
+            }
             if (e.kind == USE) {
                 uses.take(ctx);
                 ctx.clientBlockPlace(now[0], ConnectionEvents.PLACE_FACE_USE_ITEM);
                 continue;
             }
-            if (e.kind == FLYING && e.pos && e.look && uses.offer(c.protocol, ctx.self(), ctx.pendingTeleports(),
+            if (e.kind == FLYING && e.pos && e.look && uses.offer(ctx.protocol(), ctx.self(), ctx.pendingTeleports(),
                     now[0], e.x, e.y, e.z, e.yaw, e.pitch, e.ground, ctx)) {
                 continue;
             }
@@ -559,8 +583,6 @@ final class ModernTimerSimulation {
             }
         }
         r.ticks = ticks;
-        r.failedA = timer.failures(CheckType.TIMER_A);
-        r.failedB = timer.failures(CheckType.TIMER_B);
         r.maxAheadMs = timer.maxAheadNanos() / 1.0E6D;
         r.maxSlowMs = timer.maxSlowNanos() / 1.0E6D;
         return r;

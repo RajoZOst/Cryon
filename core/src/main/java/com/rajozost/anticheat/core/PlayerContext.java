@@ -266,7 +266,7 @@ public final class PlayerContext implements ConnectionEvents, PlayerEvents {
     public void clientFlying(long nanos, boolean hasPos, double x, double y, double z,
                              boolean hasLook, float yaw, float pitch, boolean onGround) {
         if (!hasPos && !hasLook && idlePacket(onGround)) {
-            listeners.onIdlePacket(nanos);
+            listeners.onIdlePacket(nanos, onGround);
             return;
         }
         clientPackets++;
@@ -790,6 +790,9 @@ public final class PlayerContext implements ConnectionEvents, PlayerEvents {
         }
         if (clientPackets > 0) {
             spans.versionChanged();
+            if (Protocols.newerThan18(protocol)) {
+                listeners.forget();
+            }
         }
         self.setLegacyEye(legacyClient());
         attacks.attacker.setVersion(protocol, tickEnd, serverProtocol);
@@ -1741,7 +1744,9 @@ public final class PlayerContext implements ConnectionEvents, PlayerEvents {
         return teleports.maybeAnswer();
     }
 
-    /** During {@link TickListener} callbacks after an answer: {@code ClientTick#resetDoubt}. */
+    /**
+     * During {@link TickListener} and {@link IdlePacketListener} callbacks after an answer: {@code ClientTick#resetDoubt}.
+     */
     public int teleportAnswerDoubt() {
         return teleports.answerDoubt();
     }
