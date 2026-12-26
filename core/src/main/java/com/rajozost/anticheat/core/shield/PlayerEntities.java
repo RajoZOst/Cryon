@@ -8,10 +8,16 @@ import com.rajozost.anticheat.core.util.IntObjectMap;
  */
 public final class PlayerEntities {
 
-    private final IntObjectMap<Boolean> ids = new IntObjectMap<>(64);
+    private final IntObjectMap<ShownPlayer> ids = new IntObjectMap<>(64);
 
+    /** The client starts with a new entity, whatever it held of one with this id. */
     public void spawned(int entityId) {
-        ids.put(entityId, Boolean.TRUE);
+        ids.put(entityId, new ShownPlayer());
+    }
+
+    /** What the client holds of a player, or null if it knows no player with this id. */
+    public ShownPlayer shown(int entityId) {
+        return ids.get(entityId);
     }
 
     public void destroyed(int entityId) {

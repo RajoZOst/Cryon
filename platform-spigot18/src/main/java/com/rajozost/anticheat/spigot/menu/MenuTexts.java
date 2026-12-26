@@ -46,7 +46,7 @@ final class MenuTexts {
             case EFFECTS:
                 return "Hide other players' potion effects.";
             case EQUIPMENT:
-                return "Strip durability and enchants from others' equipment (the glint stays).";
+                return "Strip durability, amount and enchants from others' equipment (the glint stays).";
             case NAMES:
                 return "Nametags and Teams modules see one shared fake name on everyone.";
             default:

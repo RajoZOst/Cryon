@@ -1,7 +1,8 @@
 # Anti-ESP / anti-Nametags (packet spoofing)
 
-Code: pure decisions in `core/.../shield` (`MetadataSpoof`, `EquipmentSpoof`, `NameTags`, `PlayerEntities`,
-`ShieldSettings`), packet rewriting in `platform-spigot18/.../EspShield`, called by `OutboundBridge`.
+Code: pure decisions in `core/.../shield` (`MetadataSpoof`, `AttributeSpoof`, `EquipmentSpoof`, `HiddenScores`, `NameTags`,
+`PlayerEntities`, `ShownPlayer`, `ShieldSettings`), packet rewriting in `platform-spigot18/.../EspShield`, called by
+`OutboundBridge`. What one client was sent of the others is its `ShieldView`.
 
 This is not a check: nothing is detected or alerted. Every client is told less about **other players**, so ESP,
 Nametags, ArmorHUD and health-display modules of cheat clients have nothing useful to show. Vanilla clients look the
@@ -15,14 +16,31 @@ touched.
 
 | Option (`anti-esp.`) | Default | Packets | What the client gets |
 |---|---|---|---|
-| `health` | on | `S1C EntityMetadata`, metadata in `S0C` | Health (index 6) is always 20.0. A player at or below 0 keeps the real value, so the death animation plays. Absorption (17) is 0. |
-| `effects` | on | `S1D EntityEffect`, `S1E RemoveEntityEffect`, metadata | Effect packets are dropped; potion particle color (7) and ambient flag (8) are 0. Index 0 (flags, invisibility) is untouched. |
-| `equipment` | off | `S04 EntityEquipment` | Armor and held item keep their type. Items with durability are sent undamaged; for other items the damage value is the variant (wool color, potion type, notch apple, skull type) and is kept. All NBT goes, enchantments included, except an empty `ench` list on enchanted gear (glint only, no enchantment or level), `display.color` (dyed leather, so team armor still looks right), `SkullOwner` (worn heads) and `BlockEntityTag` (banner patterns). |
+| `health` | on | `S1C EntityMetadata`, metadata in `S0C`, `S20 UpdateAttributes`; with `names` also `S3C UpdateScore` | Health (index 6) is always 20.0. A player at or below 0 keeps the real value, so the death animation plays. Absorption (17) is 0. The maximum health is not sent. Scores that tell a health are 20 (below). |
+| `effects` | on | `S1D EntityEffect`, `S1E RemoveEntityEffect`, metadata, `S20` | Effect packets are dropped; potion particle color (7) and ambient flag (8) are 0. Index 0 (flags, invisibility) is untouched. The movement speed is not sent: its modifiers name Speed and Slowness. |
+| `equipment` | off | `S04 EntityEquipment` | Armor and held item keep their type. Items with durability are sent undamaged; for other items the damage value is the variant (wool color, potion type, notch apple, skull type) and is kept. A stack is sent as one item: vanilla draws no number on it. All NBT goes, enchantments included, except an empty `ench` list on enchanted gear (glint only, no enchantment or level), `display.color` (dyed leather, so team armor still looks right), `SkullOwner` (worn heads) and `BlockEntityTag` (banner patterns). |
 | `names` | on | `S38 PlayerInfo` (add, display name, remove), `S0C`, `S13`, `S15`, `S17`, `S18`, `S1B`, `S1C`, `S3E` (read only) | Other connected players are added under one shared name (`fake-name`, default `ANTICHEAT`), same UUID and skin; its own nametag is hidden by a client-only team. The real name is drawn at vanilla's height by an invisible armor stand that follows the player, and is the tab entry's display name. |
 | `fake-name` | `ANTICHEAT` | | 1-16 of `A-Z a-z 0-9 _`; anything else falls back to `ANTICHEAT` (logged). |
 
 Defaults (the owner, 2026-12-20): health, effects and names on, equipment off. Health and effects change nothing a
 vanilla player can see on another player, except that other players' potion particles disappear.
+
+### When a value changes
+
+The server sends a health, an absorption or a potion color each time the real one changes, and the replaced value is the
+same every time. It is therefore sent once: an entry the client holds already is left out, and a packet with nothing else
+in it is not sent (`ShownPlayer`). A new entity (`S0C`) starts from nothing, and after a death (`S19` status 3, where the
+client sets the health to 0 itself) the next health is sent.
+
+### Scores
+
+A server can show health on the scoreboard: hearts (criterion `health`) or a number, below the name or in the tab list.
+Vanilla looks that number up under the profile name, so with `names` it draws none for the others, and what the server
+sends under the real name only serves a client that reads the packet. `HiddenScores` sends such a score once as 20 (0
+or less stays), for players who are on the server. Not touched: the viewer's own score, NPCs, lines of text, and every objective
+in a sidebar, which vanilla draws with all its names. If an objective moves to a sidebar, the real scores follow at once.
+Without `names`, and for 1.7 clients, the client draws these scores, and they stay as the server sends them: remove such
+objectives if health matters.
 
 ### Names
 
@@ -59,6 +77,8 @@ Scoreboard teams are read, never rewritten.
 
 - `names` is read when a client logs in and kept for the whole connection: switching it only affects players who
   join afterwards.
+- The server sends its teams, objectives and scores with the login, before the session starts in the join event.
+  `EspShield.beforeSession` reads them from the first packet on.
 - 1.7 clients (ViaRewind) keep real names: ViaRewind turns armor stands into holograms of other entities, whose
   label height differs.
 - The viewer's own entry, NPCs and fake tab entries (UUIDs without a connection) keep their names.
@@ -79,16 +99,13 @@ cannot be rewritten it is sent unchanged and the error is logged once.
 
 - **Positions are not hidden.** Box/tracer ESP still works: every tracked player's position is sent. Hiding it would
   need server-side visibility culling (not sending players the client cannot see), which this does not do.
-- **Below-name / tab health objectives.** A scoreboard objective showing health (`/scoreboard objectives add hp health`,
-  display slot `belowName` or `list`) sends the real health as a score. Remove such objectives if health matters.
 - **Enchanted or not** is visible through the glint (empty `ench` list), like for a vanilla player. Which
   enchantments and levels are never sent.
-- **Max health** (`S20 UpdateAttributes`, `generic.maxHealth`) is still sent.
 - **The real name is still sent**, on purpose: in the stand's custom name, the tab display name, chat and kill
   messages. A cheat written against this shield can match a stand to the player under it. What the name spoof breaks is
   the standard Nametags and Teams modules, which read the entity's own name.
 - **Below-name scores** (`belowName` objective) are not drawn: they belong to the player's own nametag, which the
-  hiding team turns off.
+  hiding team turns off. In the tab list the others have none either.
 - **The tab list** sorts by team then profile name; with one shared name, other players appear in arrival order.
 - A player whose `PlayerInfo` arrives after its spawn packet (some vanish or NPC plugins) gets no stand and shows the
   fake name over its head until it is spawned again.
@@ -116,3 +133,16 @@ cannot be rewritten it is sent unchanged and the error is logged once.
 - Legit players missed the glint on others' gear. Enchanted gear now gets an empty `ench` list: the 1.8.9 client
   draws the glint for any list under `ench`, and ArmorHUD/ESP read zero enchantments. What leaks is only "enchanted
   or not", which a vanilla player sees anyway.
+
+## Fixed 2026-12-26 (#242)
+
+Real values that still reached other clients, each with a test (`EspShieldTest` plays the server's bytes through the
+bridge, `LiveShieldTest` a second client on a real server):
+
+- `health`: the maximum health (`S20`), health scores below the name and in the tab list, and the moment a health or an
+  absorption changes.
+- `effects`: Speed and Slowness as modifiers of the movement speed (`S20`), and the moment an effect comes or goes.
+- `equipment`: how many of an item are left in the hand.
+- `names`: teams the server sends with the login were not read, so a prefix was missing and a name tag the server hides
+  was drawn until the team changed.
+- A metadata or equipment packet that the bridge had decoded before went out as it was.

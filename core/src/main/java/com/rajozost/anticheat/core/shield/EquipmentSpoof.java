@@ -24,6 +24,14 @@ public final class EquipmentSpoof {
     }
 
     /**
+     * One of everything: the client draws no number on what another player holds or wears, so how many pearls, golden
+     * apples or soups are left only shows to a client that reads the packet.
+     */
+    public static int amount(int amount) {
+        return Math.min(amount, 1);
+    }
+
+    /**
      * Root tags kept: {@code SkullOwner} (the skin of a worn head) and {@code BlockEntityTag} (banner patterns).
      * {@code display} is handled by {@link #keepDisplayTag}; enchantments are handled by {@link #glint}.
      */

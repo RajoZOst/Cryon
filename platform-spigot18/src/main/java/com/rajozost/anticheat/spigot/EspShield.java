@@ -22,22 +22,30 @@ import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.util.adventure.AdventureSerializer;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerAttachEntity;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDisplayScoreboard;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityEffect;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityEquipment;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityRelativeMove;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityRelativeMoveAndRotation;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityStatus;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfo;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRemoveEntityEffect;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerScoreboardObjective;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnLivingEntity;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnPlayer;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerTeams;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUpdateAttributes;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUpdateScore;
+import com.rajozost.anticheat.core.shield.AttributeSpoof;
 import com.rajozost.anticheat.core.shield.EquipmentSpoof;
+import com.rajozost.anticheat.core.shield.HiddenScores;
 import com.rajozost.anticheat.core.shield.MetadataSpoof;
 import com.rajozost.anticheat.core.shield.NameTags;
 import com.rajozost.anticheat.core.shield.PlayerEntities;
 import com.rajozost.anticheat.core.shield.ShieldSettings;
+import com.rajozost.anticheat.core.shield.ShownPlayer;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -46,7 +54,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -61,8 +72,10 @@ final class EspShield {
     static final String HIDE_TEAM = "cryon-names";
 
     private final SessionRegistry sessions;
-    private final CheckService checks;
+    private final Supplier<ShieldSettings> settings;
     private final Logger logger;
+    /** What connections without a session were sent of the scoreboard ({@link #beforeSession}); normally for a moment. */
+    private final ConcurrentHashMap<User, ShieldView> early = new ConcurrentHashMap<>();
     /** Reflection for the tab display name: its Adventure type may be relocated inside PacketEvents. */
     private final Method fromLegacy;
     private final Method getDisplayName;
@@ -70,9 +83,9 @@ final class EspShield {
     private final Constructor<WrapperPlayServerPlayerInfo.PlayerData> newPlayerData;
     private volatile boolean failureLogged;
 
-    EspShield(SessionRegistry sessions, CheckService checks, Logger logger) {
+    EspShield(SessionRegistry sessions, Supplier<ShieldSettings> settings, Logger logger) {
         this.sessions = sessions;
-        this.checks = checks;
+        this.settings = settings;
         this.logger = logger;
         Method from = null;
         Method get = null;
@@ -98,45 +111,101 @@ final class EspShield {
         try {
             rewrite(event, session, type);
         } catch (RuntimeException e) {
-            // A packet the shield cannot handle goes out unchanged rather than breaking the connection.
-            if (!failureLogged) {
-                failureLogged = true;
-                logger.log(Level.WARNING, "Anti-ESP could not rewrite " + type + "; it is sent unchanged (logged once)", e);
-            }
+            failed(type, e);
         }
     }
 
+    /** A packet the shield cannot handle goes out unchanged rather than breaking the connection. */
+    private void failed(PacketTypeCommon type, RuntimeException e) {
+        if (!failureLogged) {
+            failureLogged = true;
+            logger.log(Level.WARNING, "Anti-ESP could not rewrite " + type + "; it is sent unchanged (logged once)", e);
+        }
+    }
+
+    /**
+     * A packet to a connection without a session. The server sends the main scoreboard with the login, the session starts
+     * in the join event after it: the teams the labels depend on (a name tag the server hides stays hidden) and the
+     * scores are read from the first packet on. Whether this is a 1.7 client, which keeps the real names, is known later
+     * ({@link #rewrite}).
+     */
+    void beforeSession(PacketSendEvent event, PacketTypeCommon type) {
+        boolean teams = type == PacketType.Play.Server.TEAMS;
+        if (!teams && !isScoreboard(type)) {
+            return;
+        }
+        try {
+            ShieldSettings s = settings.get();
+            if (!s.names() || fromLegacy == null) {
+                return;
+            }
+            ShieldView view = early.computeIfAbsent(event.getUser(), u -> new ShieldView());
+            if (teams) {
+                readTeam(event, view.tags);
+            } else {
+                scoreboard(event, event.getUser(), view.scores, type, s.health());
+            }
+        } catch (RuntimeException e) {
+            failed(type, e);
+        }
+    }
+
+    /** The connection is gone (with or without a session); any thread. */
+    void forget(User user) {
+        early.remove(user);
+    }
+
+    private ShieldView view(Session session) {
+        ShieldView view = session.shieldView();
+        if (view == null) {
+            view = early.remove(session.user());
+            if (view == null) {
+                view = new ShieldView();
+            }
+            session.shieldView(view);
+        }
+        return view;
+    }
+
     private void rewrite(PacketSendEvent event, Session session, PacketTypeCommon type) {
-        PlayerEntities players = session.playerEntities();
+        ShieldView view = view(session);
+        PlayerEntities players = view.players;
         int self = session.context().selfEntityId();
-        ShieldSettings s = checks.settings().shield();
+        ShieldSettings s = settings.get();
         boolean names = names(session);
+        if (!names && view.scores.any()) {
+            // A 1.7 client after all: it knows the others by their real names and draws their scores. Ahead of this
+            // packet, which may be a newer score.
+            User user = session.user();
+            view.scores.revealAll((objective, owner, value) -> user.sendPacketSilently(score(objective, owner, value)));
+        }
 
         if (type == PacketType.Play.Server.SPAWN_PLAYER) {
-            spawnPlayer(event, session, players, self, s, names);
+            spawnPlayer(event, session, view, self, s, names);
         } else if (type == PacketType.Play.Server.DESTROY_ENTITIES) {
-            destroy(event, session, players);
+            destroy(event, view);
         } else if (type == PacketType.Play.Server.RESPAWN) {
             players.clear();
-            session.nameTags().entitiesCleared();
+            view.tags.entitiesCleared();
         } else if (type == PacketType.Play.Server.JOIN_GAME) {
             players.clear();
-            session.nameTags().clear();
+            view.tags.clear();
+            view.scores.clear();
         } else if (type == PacketType.Play.Server.ENTITY_METADATA) {
-            int id = peekEntityId(event);
+            int id = entityId(event);
             if (!players.isOtherPlayer(id, self)) {
                 return;
             }
-            NameTags.Tag tag = names ? session.nameTags().tag(id) : null;
+            NameTags.Tag tag = names ? view.tags.tag(id) : null;
             if (s.health() || s.effects() || tag != null) {
                 WrapperPlayServerEntityMetadata meta = new WrapperPlayServerEntityMetadata(event);
                 List<EntityData<?>> entries = meta.getEntityMetadata();
                 if (tag != null) {
                     int flags = flags(entries);
                     if (flags >= 0) {
-                        session.nameTags().flags(tag, flags);
+                        view.tags.flags(tag, flags);
                         int offset = tag.standOffset();
-                        if (session.nameTags().refresh(tag, viewerName(session))) {
+                        if (view.tags.refresh(tag, viewerName(session))) {
                             User user = session.user();
                             int standId = tag.standId;
                             List<EntityData<?>> standMeta = standLabel(tag);
@@ -149,24 +218,39 @@ final class EspShield {
                         }
                     }
                 }
-                List<EntityData<?>> spoofed = metadata(entries, s);
-                if (spoofed != null) {
+                List<EntityData<?>> spoofed = metadata(entries, s, players.shown(id));
+                if (spoofed != null && spoofed.isEmpty()) {
+                    // Nothing but values the client holds already. The packet alone would tell that the real ones changed.
+                    event.setCancelled(true);
+                } else if (spoofed != null) {
                     meta.setEntityMetadata(spoofed);
                     event.markForReEncode(true);
                 }
             }
+        } else if (type == PacketType.Play.Server.ENTITY_STATUS) {
+            Object used = event.getLastUsedWrapper();
+            if (used instanceof WrapperPlayServerEntityStatus && ((WrapperPlayServerEntityStatus) used).getStatus() == 3) {
+                ShownPlayer shown = players.shown(((WrapperPlayServerEntityStatus) used).getEntityId());
+                if (shown != null) {
+                    shown.died();
+                }
+            }
+        } else if (type == PacketType.Play.Server.UPDATE_ATTRIBUTES) {
+            if (s.health() || s.effects()) {
+                attributes(event, players, self, s);
+            }
         } else if (type == PacketType.Play.Server.ENTITY_RELATIVE_MOVE
                 || type == PacketType.Play.Server.ENTITY_RELATIVE_MOVE_AND_ROTATION) {
             if (names) {
-                relativeMove(event, session);
+                relativeMove(event, view.tags);
             }
         } else if (type == PacketType.Play.Server.ENTITY_TELEPORT) {
             if (names) {
-                teleport(event, session);
+                teleport(event, session.user(), view.tags);
             }
         } else if (type == PacketType.Play.Server.ATTACH_ENTITY) {
             if (names) {
-                attach(event, session);
+                attach(event, session.user(), view.tags);
             }
         } else if (type == PacketType.Play.Server.ENTITY_EFFECT) {
             // OutboundBridge has already decoded effects (the buffer is consumed), so the wrapper is reused here.
@@ -179,17 +263,19 @@ final class EspShield {
                 event.setCancelled(true);
             }
         } else if (type == PacketType.Play.Server.ENTITY_EQUIPMENT) {
-            if (s.equipment() && players.isOtherPlayer(peekEntityId(event), self)) {
+            if (s.equipment() && players.isOtherPlayer(entityId(event), self)) {
                 equipment(event, new WrapperPlayServerEntityEquipment(event));
             }
         } else if (type == PacketType.Play.Server.PLAYER_INFO) {
             if (names) {
-                playerInfo(event, session, s.fakeName());
+                playerInfo(event, session, view, s.fakeName());
             }
         } else if (type == PacketType.Play.Server.TEAMS) {
             if (names) {
-                teams(event, session, s.fakeName());
+                teams(event, session, view.tags, s.fakeName());
             }
+        } else if (names && isScoreboard(type)) {
+            scoreboard(event, session.user(), view.scores, type, s.health());
         }
     }
 
@@ -200,6 +286,14 @@ final class EspShield {
      */
     private boolean names(Session session) {
         return session.spoofNames() && fromLegacy != null && !session.context().legacyClient();
+    }
+
+    /** The entity of a metadata or equipment packet, also when another listener or the bridge has decoded it. */
+    private static int entityId(PacketSendEvent event) {
+        Object used = event.getLastUsedWrapper();
+        return used instanceof WrapperPlayServerEntityMetadata ? ((WrapperPlayServerEntityMetadata) used).getEntityId()
+                : used instanceof WrapperPlayServerEntityEquipment
+                ? ((WrapperPlayServerEntityEquipment) used).getEntityId() : peekEntityId(event);
     }
 
     /**
@@ -222,16 +316,17 @@ final class EspShield {
 
     /** The 1.8 spawn packet carries the whole data watcher, health included (deprecated only for 1.15+). */
     @SuppressWarnings("deprecation")
-    private void spawnPlayer(PacketSendEvent event, Session session, PlayerEntities players, int self,
-                             ShieldSettings s, boolean names) {
+    private void spawnPlayer(PacketSendEvent event, Session session, ShieldView view, int self, ShieldSettings s,
+                             boolean names) {
         WrapperPlayServerSpawnPlayer spawn = new WrapperPlayServerSpawnPlayer(event);
+        PlayerEntities players = view.players;
         int id = spawn.getEntityId();
         players.spawned(id);
         if (!players.isOtherPlayer(id, self)) {
             return;
         }
         if (names) {
-            NameTags tags = session.nameTags();
+            NameTags tags = view.tags;
             String real = spawn.getUUID() == null ? null : tags.realName(spawn.getUUID());
             if (real != null) {
                 int flags = flags(spawn.getEntityMetadata());
@@ -250,7 +345,7 @@ final class EspShield {
             }
         }
         if (s.health() || s.effects()) {
-            List<EntityData<?>> spoofed = metadata(spawn.getEntityMetadata(), s);
+            List<EntityData<?>> spoofed = metadata(spawn.getEntityMetadata(), s, players.shown(id));
             if (spoofed != null) {
                 spawn.setEntityMetadata(spoofed);
                 event.markForReEncode(true);
@@ -259,13 +354,13 @@ final class EspShield {
     }
 
     /** A destroyed player takes its name stand along, in the same packet. */
-    private static void destroy(PacketSendEvent event, Session session, PlayerEntities players) {
+    private static void destroy(PacketSendEvent event, ShieldView view) {
         WrapperPlayServerDestroyEntities destroy = new WrapperPlayServerDestroyEntities(event);
         int[] ids = destroy.getEntityIds();
         int stands = 0;
         for (int id : ids) {
-            players.destroyed(id);
-            if (session.nameTags().tag(id) != null) {
+            view.players.destroyed(id);
+            if (view.tags.tag(id) != null) {
                 stands++;
             }
         }
@@ -275,7 +370,7 @@ final class EspShield {
         int[] all = java.util.Arrays.copyOf(ids, ids.length + stands);
         int n = ids.length;
         for (int id : ids) {
-            NameTags.Tag tag = session.nameTags().destroyed(id);
+            NameTags.Tag tag = view.tags.destroyed(id);
             if (tag != null) {
                 all[n++] = tag.standId;
             }
@@ -291,7 +386,7 @@ final class EspShield {
      * {@link NameTags.Tag#standOffset()} apart and both interpolate alike (3 steps, living entities). OutboundBridge
      * has decoded the packet; its wrapper is read without a copy.
      */
-    private static void relativeMove(PacketSendEvent event, Session session) {
+    private static void relativeMove(PacketSendEvent event, NameTags tags) {
         Object used = event.getLastUsedWrapper();
         int id;
         double dx;
@@ -312,7 +407,7 @@ final class EspShield {
         } else {
             return;
         }
-        NameTags.Tag tag = session.nameTags().tag(id);
+        NameTags.Tag tag = tags.tag(id);
         if (tag == null) {
             return;
         }
@@ -325,13 +420,13 @@ final class EspShield {
         stand(tag).move(event, fx, fy, fz);
     }
 
-    private static void teleport(PacketSendEvent event, Session session) {
+    private static void teleport(PacketSendEvent event, User user, NameTags tags) {
         Object used = event.getLastUsedWrapper();
         if (!(used instanceof WrapperPlayServerEntityTeleport)) {
             return;
         }
         WrapperPlayServerEntityTeleport t = (WrapperPlayServerEntityTeleport) used;
-        NameTags.Tag tag = session.nameTags().tag(t.getEntityId());
+        NameTags.Tag tag = tags.tag(t.getEntityId());
         if (tag == null) {
             return;
         }
@@ -339,7 +434,6 @@ final class EspShield {
         tag.x = fixed(pos.getX());
         tag.y = fixed(pos.getY());
         tag.z = fixed(pos.getZ());
-        User user = session.user();
         WrapperPlayServerEntityTeleport standTeleport = new WrapperPlayServerEntityTeleport(tag.standId,
                 new Vector3d(tag.x / 32.0D, (tag.y + tag.standOffset()) / 32.0D, tag.z / 32.0D), 0F, 0F, false);
         event.getTasksAfterSend().add(() -> user.sendPacketSilently(standTeleport));
@@ -350,13 +444,13 @@ final class EspShield {
      * player meanwhile, so the name comes along (about 0.45 lower than vanilla). On the way off, the client puts the
      * dismounted stand on the player's head, the stand's own height, and the next moves keep both in step.
      */
-    private static void attach(PacketSendEvent event, Session session) {
+    private static void attach(PacketSendEvent event, User user, NameTags tags) {
         Object used = event.getLastUsedWrapper();
         if (!(used instanceof WrapperPlayServerAttachEntity)) {
             return;
         }
         WrapperPlayServerAttachEntity a = (WrapperPlayServerAttachEntity) used;
-        NameTags.Tag tag = a.isLeash() ? null : session.nameTags().tag(a.getAttachedId());
+        NameTags.Tag tag = a.isLeash() ? null : tags.tag(a.getAttachedId());
         if (tag == null) {
             return;
         }
@@ -365,7 +459,6 @@ final class EspShield {
             return;
         }
         tag.riding = riding;
-        User user = session.user();
         int standId = tag.standId;
         int vehicle = riding ? tag.entityId : -1;
         event.getTasksAfterSend().add(() -> user.sendPacketSilently(
@@ -404,9 +497,12 @@ final class EspShield {
 
     // ---- health and effects ---------------------------------------------------------------------------------------
 
-    /** A new list with the replaced entries, or null when nothing changes. The decoded entries are not modified. */
+    /**
+     * The entries to send, maybe none, or null when nothing changes. The decoded entries are not modified; {@code shown}
+     * takes note of what the client holds then.
+     */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static List<EntityData<?>> metadata(List<EntityData<?>> entries, ShieldSettings s) {
+    private static List<EntityData<?>> metadata(List<EntityData<?>> entries, ShieldSettings s, ShownPlayer shown) {
         if (entries == null) {
             return null;
         }
@@ -414,15 +510,108 @@ final class EspShield {
         for (int i = 0; i < entries.size(); i++) {
             EntityData<?> d = entries.get(i);
             Object value = d.getValue();
-            Object spoofed = MetadataSpoof.replacement(d.getIndex(), value, s);
-            if (spoofed != value) {
-                if (out == null) {
-                    out = new ArrayList<>(entries);
-                }
-                out.set(i, new EntityData(d.getIndex(), (EntityDataType) d.getType(), spoofed));
+            Object sent = MetadataSpoof.entry(d.getIndex(), value, s, shown);
+            if (sent != value && out == null) {
+                out = new ArrayList<>(entries.subList(0, i));
+            }
+            if (sent != MetadataSpoof.OMIT && out != null) {
+                out.add(sent == value ? d : new EntityData(d.getIndex(), (EntityDataType) d.getType(), sent));
             }
         }
         return out;
+    }
+
+    /** {@code S20} of another player without the attributes that name an effect ({@link AttributeSpoof}). */
+    private static void attributes(PacketSendEvent event, PlayerEntities players, int self, ShieldSettings s) {
+        // OutboundBridge has decoded it (the buffer is consumed): the new wrapper takes its values.
+        WrapperPlayServerUpdateAttributes packet = new WrapperPlayServerUpdateAttributes(event);
+        if (!players.isOtherPlayer(packet.getEntityId(), self)) {
+            return;
+        }
+        List<WrapperPlayServerUpdateAttributes.Property> all = packet.getProperties();
+        List<WrapperPlayServerUpdateAttributes.Property> kept = new ArrayList<>(all.size());
+        for (WrapperPlayServerUpdateAttributes.Property p : all) {
+            if (!AttributeSpoof.hidden(p.getKey(), s)) {
+                kept.add(p);
+            }
+        }
+        if (kept.isEmpty()) {
+            event.setCancelled(true);
+        } else if (kept.size() < all.size()) {
+            packet.setProperties(kept);
+            event.markForReEncode(true);
+        }
+    }
+
+    // ---- scores ---------------------------------------------------------------------------------------------------
+
+    private static boolean isScoreboard(PacketTypeCommon type) {
+        return type == PacketType.Play.Server.UPDATE_SCORE || type == PacketType.Play.Server.SCOREBOARD_OBJECTIVE
+                || type == PacketType.Play.Server.DISPLAY_SCOREBOARD;
+    }
+
+    /** For a viewer who knows the others under the fake name ({@link HiddenScores}). */
+    private void scoreboard(PacketSendEvent event, User viewer, HiddenScores scores, PacketTypeCommon type,
+                            boolean hide) {
+        if (type == PacketType.Play.Server.UPDATE_SCORE) {
+            // The one that comes often (a sidebar that counts): read only where an objective is in no sidebar.
+            if (scores.any()) {
+                score(event, viewer, scores, hide);
+            }
+        } else if (type == PacketType.Play.Server.SCOREBOARD_OBJECTIVE) {
+            WrapperPlayServerScoreboardObjective o = new WrapperPlayServerScoreboardObjective(event);
+            boolean hearts = o.getRenderType() == WrapperPlayServerScoreboardObjective.RenderType.HEARTS;
+            switch (o.getMode()) {
+                case CREATE:
+                    scores.created(o.getName(), hearts);
+                    break;
+                case REMOVE:
+                    scores.removed(o.getName());
+                    break;
+                default:
+                    scores.updated(o.getName(), hearts, hide, after(event, viewer));
+                    break;
+            }
+        } else {
+            WrapperPlayServerDisplayScoreboard d = new WrapperPlayServerDisplayScoreboard(event);
+            scores.displayed(d.getPosition(), d.getScoreName(), hide, after(event, viewer));
+        }
+    }
+
+    private void score(PacketSendEvent event, User viewer, HiddenScores scores, boolean hide) {
+        WrapperPlayServerUpdateScore packet = new WrapperPlayServerUpdateScore(event);
+        String owner = packet.getEntityName();
+        if (packet.getAction() == WrapperPlayServerUpdateScore.Action.REMOVE_ITEM) {
+            scores.scoreRemoved(packet.getObjectiveName(), owner);
+            return;
+        }
+        // Only another player who is on: the viewer's own score is drawn, and so are NPCs and lines of text.
+        Session other = sessions.named(owner);
+        if (other == null || other.user() == viewer || owner.equals(viewer.getName()) || !packet.getValue().isPresent()) {
+            return;
+        }
+        switch (scores.score(packet.getObjectiveName(), owner, packet.getValue().get(), hide)) {
+            case FAKE:
+                packet.setValue(Optional.of(HiddenScores.FAKE_SCORE));
+                event.markForReEncode(true);
+                break;
+            case DROP:
+                event.setCancelled(true);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** Sends scores behind the current packet, in order. */
+    private static HiddenScores.Sink after(PacketSendEvent event, User user) {
+        return (objective, owner, value) ->
+                event.getTasksAfterSend().add(() -> user.sendPacketSilently(score(objective, owner, value)));
+    }
+
+    private static WrapperPlayServerUpdateScore score(String objective, String owner, int value) {
+        return new WrapperPlayServerUpdateScore(owner, WrapperPlayServerUpdateScore.Action.CREATE_OR_UPDATE_ITEM,
+                objective, Optional.of(value));
     }
 
     // ---- equipment ------------------------------------------------------------------------------------------------
@@ -449,6 +638,7 @@ final class EspShield {
             return item;
         }
         int damage = EquipmentSpoof.damage(item.getType().getMaxDurability(), item.getLegacyData());
+        int amount = EquipmentSpoof.amount(item.getAmount());
         NBTCompound tag = item.getNBT();
         NBTCompound stripped = new NBTCompound();
         if (tag != null) {
@@ -476,12 +666,12 @@ final class EspShield {
         }
         NBTCompound next = stripped.isEmpty() ? null : stripped;
         NBTCompound before = tag == null || tag.isEmpty() ? null : tag;
-        if (damage == item.getLegacyData() && Objects.equals(before, next)) {
+        if (damage == item.getLegacyData() && amount == item.getAmount() && Objects.equals(before, next)) {
             return item;
         }
         return ItemStack.builder()
                 .type(item.getType())
-                .amount(item.getAmount())
+                .amount(amount)
                 .legacyData(damage)
                 .nbt(next)
                 .version(item.getVersion())
@@ -492,13 +682,17 @@ final class EspShield {
 
     // ---- names ----------------------------------------------------------------------------------------------------
 
-    private void playerInfo(PacketSendEvent event, Session session, String fakeName) {
+    private void playerInfo(PacketSendEvent event, Session session, ShieldView view, String fakeName) {
         WrapperPlayServerPlayerInfo info = new WrapperPlayServerPlayerInfo(event);
         WrapperPlayServerPlayerInfo.Action action = info.getAction();
-        NameTags tags = session.nameTags();
+        NameTags tags = view.tags;
         if (action == WrapperPlayServerPlayerInfo.Action.REMOVE_PLAYER) {
             for (WrapperPlayServerPlayerInfo.PlayerData entry : info.getPlayerDataList()) {
                 if (entry.getUserProfile() != null) {
+                    String real = tags.realName(entry.getUserProfile().getUUID());
+                    if (real != null) {
+                        view.scores.left(real);
+                    }
                     tags.tabRemoved(entry.getUserProfile().getUUID());
                 }
             }
@@ -585,44 +779,48 @@ final class EspShield {
      * Teams module finds no teammate). A change can move a label or hide a name, so stands and tab entries are
      * refreshed after the packet.
      */
-    private void teams(PacketSendEvent event, Session session, String fakeName) {
+    private void teams(PacketSendEvent event, Session session, NameTags tags, String fakeName) {
+        if (readTeam(event, tags)) {
+            refreshAll(event, session, tags, fakeName);
+        }
+    }
+
+    /** One {@code S3E}; false if it says nothing. */
+    private static boolean readTeam(PacketSendEvent event, NameTags tags) {
         WrapperPlayServerTeams teams = new WrapperPlayServerTeams(event);
-        NameTags tags = session.nameTags();
         String name = teams.getTeamName();
         WrapperPlayServerTeams.ScoreBoardTeamInfo info = teams.getTeamInfo().orElse(null);
         switch (teams.getTeamMode()) {
             case CREATE:
                 if (info == null) {
-                    return;
+                    return false;
                 }
                 tags.createTeam(name, legacy(info.getLegacyPrefix()), legacy(info.getLegacySuffix()),
                         visibility(info), seeFriendlyInvisibles(info), teams.getPlayers());
-                break;
+                return true;
             case REMOVE:
                 tags.removeTeam(name);
-                break;
+                return true;
             case UPDATE:
                 if (info == null) {
-                    return;
+                    return false;
                 }
                 tags.updateTeam(name, legacy(info.getLegacyPrefix()), legacy(info.getLegacySuffix()),
                         visibility(info), seeFriendlyInvisibles(info));
-                break;
+                return true;
             case ADD_ENTITIES:
                 tags.addMembers(name, teams.getPlayers());
-                break;
+                return true;
             case REMOVE_ENTITIES:
                 tags.removeMembers(name, teams.getPlayers());
-                break;
+                return true;
             default:
-                return;
+                return false;
         }
-        refreshAll(event, session, fakeName);
     }
 
     /** Sends, after the current packet, every stand label and tab name that changed. */
-    private void refreshAll(PacketSendEvent event, Session session, String fakeName) {
-        NameTags tags = session.nameTags();
+    private void refreshAll(PacketSendEvent event, Session session, NameTags tags, String fakeName) {
         String viewerName = viewerName(session);
         List<WrapperPlayServerEntityMetadata> stands = null;
         for (int slot = 0; slot < tags.tagCapacity(); slot++) {

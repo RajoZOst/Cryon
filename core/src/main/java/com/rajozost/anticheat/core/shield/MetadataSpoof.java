@@ -19,7 +19,37 @@ public final class MetadataSpoof {
      */
     public static final float FAKE_HEALTH = 20.0F;
 
+    /** {@link #entry}: the entry is left out of the packet. */
+    public static final Object OMIT = new Object();
+
     private MetadataSpoof() {
+    }
+
+    /**
+     * What a viewer is sent at {@code index} of another player: {@link #replacement}, or {@link #OMIT} if an option
+     * hides this entry and the client holds that value already. The server sends an entry each time the real value
+     * changes, so the same fake one again and again would still tell every heart that heals and every hit.
+     */
+    public static Object entry(int index, Object value, ShieldSettings settings, ShownPlayer shown) {
+        Object sent = replacement(index, value, settings);
+        if (hides(index, settings) && shown.holds(index, sent)) {
+            return OMIT;
+        }
+        shown.sent(index, sent);
+        return sent;
+    }
+
+    private static boolean hides(int index, ShieldSettings settings) {
+        switch (index) {
+            case HEALTH:
+            case ABSORPTION:
+                return settings.health();
+            case POTION_COLOR:
+            case POTION_AMBIENT:
+                return settings.effects();
+            default:
+                return false;
+        }
     }
 
     /**

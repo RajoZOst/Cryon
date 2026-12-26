@@ -1,7 +1,6 @@
 package com.rajozost.anticheat.core.alt;
 
 import java.util.Locale;
-import java.util.function.LongPredicate;
 
 /**
  * How alike two accounts are: points for every trait they share, weighted by how rare it is, minus points for traits
@@ -13,11 +12,15 @@ import java.util.function.LongPredicate;
  *   <li>Mouse step (sensitivity): the slider is continuous, so two accounts with the same non-default step within
  *       {@value #STEP_TOLERANCE} (relative) almost always share a mouse setting. The default (100 %) counts little.
  *       A clearly different step costs points: one person rarely changes sensitivity between accounts.</li>
- *   <li>Client: brand (vanilla counts little), the exact Forge mod list, a protocol other than 1.8.</li>
+ *   <li>Client: brand (vanilla counts little), the exact Forge mod list (one that many accounts have, such as Forge
+ *       alone, counts little without the same mouse step), a protocol other than 1.8.</li>
  *   <li>Settings ({@code C15}): locale (en_us counts little; a different one costs points), view distance, skin
  *       parts, chat settings.</li>
  *   <li>Ping: the same median round trip within a few ms (same home, same route).</li>
  * </ul>
+ *
+ * <p>A trait that differs takes back what other traits gave, never what a shared address did: sensitivity and language
+ * are changed in the options screen in a few seconds. It is named with the match instead ({@link #reasons}).
  */
 public final class AltMatcher {
 
@@ -32,6 +35,9 @@ public final class AltMatcher {
     public static final int CHAT = 1 << 8;
     public static final int PROTOCOL = 1 << 9;
     public static final int PING = 1 << 10;
+    /** These two differ. */
+    public static final int OTHER_SENSITIVITY = 1 << 11;
+    public static final int OTHER_LOCALE = 1 << 12;
 
     static final int W_IP = 60;
     static final int W_SUBNET = 20;
@@ -41,6 +47,7 @@ public final class AltMatcher {
     static final int W_BRAND = 8;
     static final int W_BRAND_VANILLA = 1;
     static final int W_MODS = 15;
+    static final int W_MODS_COMMON = 2;
     static final int W_LOCALE = 8;
     static final int W_LOCALE_COMMON = 2;
     static final int W_LOCALE_DIFF = -10;
@@ -65,34 +72,55 @@ public final class AltMatcher {
     private AltMatcher() {
     }
 
-    /** {@link #compare(AltRecord, AltRecord, LongPredicate)} with no address shared by too many accounts. */
-    public static long compare(AltRecord a, AltRecord b) {
-        return compare(a, b, h -> false);
+    /** What so many accounts have in common that it says little about two of them. */
+    public interface Common {
+        /** An address or network hash: a proxy, a school, a provider's NAT. It does not count at all. */
+        boolean crowded(long hash);
+
+        /** A Forge mod list ({@link AltRecord#modsHash}). */
+        boolean mods(int hash);
     }
 
-    /**
-     * Points for {@code a} against {@code b}, with the traits in {@link #reasons}: {@code score | mask << 32}. An
-     * address or network hash that {@code crowded} accepts (a proxy, a school, a provider's NAT: many accounts) does
-     * not count.
-     */
-    public static long compare(AltRecord a, AltRecord b, LongPredicate crowded) {
+    private static final Common NOTHING = new Common() {
+        @Override
+        public boolean crowded(long hash) {
+            return false;
+        }
+
+        @Override
+        public boolean mods(int hash) {
+            return false;
+        }
+    };
+
+    /** {@link #compare(AltRecord, AltRecord, Common)} with nothing in common with too many accounts. */
+    public static long compare(AltRecord a, AltRecord b) {
+        return compare(a, b, NOTHING);
+    }
+
+    /** Points for {@code a} against {@code b}, with the traits in {@link #reasons}: {@code score | mask << 32}. */
+    public static long compare(AltRecord a, AltRecord b, Common common) {
+        int address = 0;
         int score = 0;
         int mask = 0;
-        if (shares(a.ips, b.ips, crowded)) {
-            score += W_IP;
+        boolean sameMouse = false;
+        if (shares(a.ips, b.ips, common)) {
+            address = W_IP;
             mask |= IP;
-        } else if (shares(a.subnets, b.subnets, crowded)) {
-            score += W_SUBNET;
+        } else if (shares(a.subnets, b.subnets, common)) {
+            address = W_SUBNET;
             mask |= SUBNET;
         }
         if (a.step > 0.0F && b.step > 0.0F) {
             double diff = Math.abs(a.step - b.step) / Math.max(a.step, b.step);
             if (diff <= STEP_TOLERANCE) {
-                boolean common = Math.abs(a.step - DEFAULT_STEP) / DEFAULT_STEP <= STEP_TOLERANCE;
-                score += common ? W_STEP_DEFAULT : W_STEP;
+                boolean untouched = Math.abs(a.step - DEFAULT_STEP) / DEFAULT_STEP <= STEP_TOLERANCE;
+                score += untouched ? W_STEP_DEFAULT : W_STEP;
+                sameMouse = !untouched;
                 mask |= SENSITIVITY;
             } else if (diff > STEP_DIFFERENT) {
                 score += W_STEP_DIFF;
+                mask |= OTHER_SENSITIVITY;
             }
         }
         if (a.brand != null && a.brand.equals(b.brand)) {
@@ -100,7 +128,7 @@ public final class AltMatcher {
             mask |= BRAND;
         }
         if (a.modsHash != 0 && a.modsHash == b.modsHash) {
-            score += W_MODS;
+            score += sameMouse || !common.mods(a.modsHash) ? W_MODS : W_MODS_COMMON;
             mask |= MODS;
         }
         if (a.protocol != 0 && a.protocol == b.protocol && a.protocol != 47) {
@@ -113,6 +141,7 @@ public final class AltMatcher {
                 mask |= LOCALE;
             } else {
                 score += W_LOCALE_DIFF;
+                mask |= OTHER_LOCALE;
             }
         }
         if (a.viewDistance >= 0 && a.viewDistance == b.viewDistance) {
@@ -137,7 +166,7 @@ public final class AltMatcher {
                 mask |= PING;
             }
         }
-        return (score & 0xFFFFFFFFL) | ((long) mask << 32);
+        return (address + Math.max(0, score)) | ((long) mask << 32);
     }
 
     public static int score(long compared) {
@@ -148,13 +177,13 @@ public final class AltMatcher {
         return (int) (compared >>> 32);
     }
 
-    private static boolean shares(long[] a, long[] b, LongPredicate crowded) {
+    private static boolean shares(long[] a, long[] b, Common common) {
         for (long x : a) {
             if (x == 0L) {
                 continue;
             }
             for (long y : b) {
-                if (x == y && !crowded.test(x)) {
+                if (x == y && !common.crowded(x)) {
                     return true;
                 }
             }
@@ -162,7 +191,10 @@ public final class AltMatcher {
         return false;
     }
 
-    /** The shared traits for staff, e.g. {@code same IP, sensitivity 87%, language da_dk}; {@code a}'s values. */
+    /**
+     * The shared traits for staff, e.g. {@code same IP, sensitivity 87%, other language}; {@code a}'s values. What
+     * differs is named last.
+     */
     public static String reasons(int mask, AltRecord a) {
         StringBuilder b = new StringBuilder();
         if ((mask & IP) != 0) {
@@ -197,6 +229,12 @@ public final class AltMatcher {
         }
         if ((mask & PING) != 0) {
             add(b, "ping ~" + a.pingMillis + "ms");
+        }
+        if ((mask & OTHER_SENSITIVITY) != 0) {
+            add(b, "other sensitivity");
+        }
+        if ((mask & OTHER_LOCALE) != 0) {
+            add(b, "other language");
         }
         return b.toString();
     }

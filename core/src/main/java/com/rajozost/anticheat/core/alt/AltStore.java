@@ -32,10 +32,17 @@ public final class AltStore {
     public static final int MAX_RECORDS = 50_000;
     /**
      * An address used by more accounts than this is shared (a proxy without IP forwarding, a school, a café) and links
-     * nobody; a network ({@code /24}) used by more than {@link #MAX_SUBNET_ACCOUNTS} likewise (a provider's NAT).
+     * nobody, unless at least half of them are banned: that is one player and a pile of accounts. A network
+     * ({@code /24}) used by more than {@link #MAX_SUBNET_ACCOUNTS} links nobody either (a provider's NAT).
      */
     public static final int MAX_IP_ACCOUNTS = 10;
     public static final int MAX_SUBNET_ACCOUNTS = 30;
+    /**
+     * A mod list is no trait of one player where more accounts than this have it and more than one in
+     * {@link #MODS_SHARE} (Forge alone, a popular pack), again unless at least half of them are banned.
+     */
+    public static final int MAX_MODS_ACCOUNTS = 5;
+    static final int MODS_SHARE = 50;
     private static final int MAGIC = 0x4143414C; // ACAL
     private static final int VERSION = 1;
 
@@ -57,10 +64,26 @@ public final class AltStore {
     private final Map<String, UUID> byName = new HashMap<>();
     private final Map<UUID, AltRecord> banned = new HashMap<>();
     private Set<Long> bannedIps = Collections.emptySet();
-    /** Accounts per address hash and per network hash (an account counts once per hash it holds). */
+    /** Accounts per address hash and per network hash (an account counts once per hash it holds); {@link #index}. */
     private final Map<Long, Integer> ipAccounts = new HashMap<>();
     private final Map<Long, Integer> subnetAccounts = new HashMap<>();
-    private final java.util.function.LongPredicate crowded = this::crowded;
+    /** Accounts per mod list. */
+    private final Map<Integer, Integer> modsAccounts = new HashMap<>();
+    /** The banned ones among {@link #ipAccounts} and {@link #modsAccounts}. */
+    private final Map<Long, Integer> ipBanned = new HashMap<>();
+    private final Map<Integer, Integer> modsBanned = new HashMap<>();
+    private final AltMatcher.Common common = new AltMatcher.Common() {
+        @Override
+        public boolean crowded(long hash) {
+            return AltStore.this.crowded(hash);
+        }
+
+        @Override
+        public boolean mods(int hash) {
+            int n = modsAccounts.getOrDefault(hash, 0);
+            return n > byId.size() / MODS_SHARE && shared(n, modsBanned.getOrDefault(hash, 0), MAX_MODS_ACCOUNTS);
+        }
+    };
     private boolean dirty;
 
     public AltStore(File file) {
@@ -126,7 +149,9 @@ public final class AltStore {
             r = upsert(sample);
         }
         boolean fresh = !r.banned();
+        index(r, -1);
         r.bannedMillis = millis;
+        index(r, 1);
         r.banReason = reason == null ? "" : reason;
         banned.put(id, r);
         dirty = true;
@@ -139,7 +164,9 @@ public final class AltStore {
         if (r == null) {
             return false;
         }
+        index(r, -1);
         r.bannedMillis = 0L;
+        index(r, 1);
         r.banReason = "";
         dirty = true;
         return true;
@@ -175,7 +202,7 @@ public final class AltStore {
             if (o == who || o.id.equals(who.id) || (unbannedOnly && o.banned())) {
                 continue;
             }
-            long c = AltMatcher.compare(who, o, crowded);
+            long c = AltMatcher.compare(who, o, common);
             int score = AltMatcher.score(c);
             if (score >= minScore) {
                 out.add(new Match(o, score, AltMatcher.mask(c)));
@@ -208,20 +235,33 @@ public final class AltStore {
         return n;
     }
 
-    /** True if more accounts than allowed share this address or network hash. */
+    /** True if too many accounts share this address or network hash for it to link two of them. */
     public boolean crowded(long hash) {
         Integer ip = ipAccounts.get(hash);
         if (ip != null) {
-            return ip > MAX_IP_ACCOUNTS;
+            return shared(ip, ipBanned.getOrDefault(hash, 0), MAX_IP_ACCOUNTS);
         }
         Integer net = subnetAccounts.get(hash);
         return net != null && net > MAX_SUBNET_ACCOUNTS;
+    }
+
+    private static boolean shared(int accounts, int banned, int max) {
+        return accounts > max && 2 * banned < accounts;
     }
 
     private void index(AltRecord r, int delta) {
         for (int i = 0; i < AltRecord.ADDRESSES; i++) {
             count(ipAccounts, r.ips[i], delta, r.ips, i);
             count(subnetAccounts, r.subnets[i], delta, r.subnets, i);
+            if (r.banned()) {
+                count(ipBanned, r.ips[i], delta, r.ips, i);
+            }
+        }
+        if (r.modsHash != 0) {
+            add(modsAccounts, r.modsHash, delta);
+            if (r.banned()) {
+                add(modsBanned, r.modsHash, delta);
+            }
         }
     }
 
@@ -235,12 +275,15 @@ public final class AltStore {
                 return;
             }
         }
-        Integer n = counts.get(hash);
-        int next = (n == null ? 0 : n) + delta;
+        add(counts, hash, delta);
+    }
+
+    private static <K> void add(Map<K, Integer> counts, K key, int delta) {
+        int next = counts.getOrDefault(key, 0) + delta;
         if (next <= 0) {
-            counts.remove(hash);
+            counts.remove(key);
         } else {
-            counts.put(hash, next);
+            counts.put(key, next);
         }
     }
 

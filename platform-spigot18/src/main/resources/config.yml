@@ -268,11 +268,13 @@ anti-esp:
   # Rewrites what each client is told about OTHER players (never mobs, never the player itself), so ESP, Nametags
   # and ArmorHUD cheats learn nothing useful. Checks still see the real values. Positions are not hidden. See
   # docs/checks/anti-esp.md for what still leaks.
-  # Others' health is always sent as 20 (dead players keep their real health) and their absorption as 0.
+  # Others' health is always sent as 20 (dead players keep their real health) and their absorption as 0. Their maximum
+  # health is not sent, and with names (below) neither are scores in the tab list or below the name.
   health: true
-  # Others' potion effects are not sent and their potion particles are cleared (others' particles disappear).
+  # Others' potion effects and movement speed are not sent and their potion particles are cleared (others' particles
+  # disappear).
   effects: true
-  # Others' armor and held item: durability, enchantments, names, lore and attributes are removed. Enchanted gear keeps its glint
+  # Others' armor and held item: durability, amount, enchantments, names, lore and attributes are removed. Enchanted gear keeps its glint
   # (an empty enchantment list: no enchantment or level is sent). Item type, variants (wool color, potion type), dyed
   # leather color, skull skins and banner patterns stay.
   equipment: false

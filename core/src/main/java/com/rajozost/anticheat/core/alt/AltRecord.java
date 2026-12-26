@@ -21,7 +21,7 @@ public final class AltRecord {
     public String name = "";
     public long firstMillis;
     public long lastMillis;
-    /** Keyed hashes of the latest addresses and their /24 (IPv4) or /48 (IPv6) networks; 0 = empty slot. */
+    /** Keyed hashes of the latest addresses (IPv6: their /64) and their /24 or /48 (IPv6) networks; 0 = empty slot. */
     public final long[] ips = new long[ADDRESSES];
     public final long[] subnets = new long[ADDRESSES];
     /** {@code MC|Brand}, lower case; null until known. */

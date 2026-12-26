@@ -134,6 +134,11 @@ public final class SessionRegistry {
         return byUuid.get(uuid);
     }
 
+    /** The session of the player with exactly this name, or null; any thread. */
+    Session named(String name) {
+        return name == null ? null : byName.get(name);
+    }
+
     public Collection<Session> all() {
         return byUser.values();
     }
