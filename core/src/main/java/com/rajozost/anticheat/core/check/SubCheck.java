@@ -23,6 +23,8 @@ public final class SubCheck {
     /** Events the rule judged, whatever came of it (tests and trace statistics); the rule counts them itself. */
     public long judged;
     private double buffer;
+    /** Set by {@link #forget}, taken by the rule's own thread at its next failure. */
+    private volatile boolean forgotten;
     private int violations;
     private long failures;
     private int quietConfirmations;
@@ -87,6 +89,10 @@ public final class SubCheck {
      * never lowers the buffer (minus infinity would leave it there for the rest of the session).
      */
     private void add(CheckSettings s, double weight) {
+        if (forgotten) {
+            forgotten = false;
+            buffer = 0.0D;
+        }
         buffer = Math.min(2.0D * s.threshold, buffer + (weight == weight ? Math.max(0.0D, weight) : 2.0D));
     }
 
@@ -145,7 +151,17 @@ public final class SubCheck {
 
     /** Before a failure that also counts in a buffer of its own: this one holds at least what that one does. */
     public void atLeast(SubCheck other) {
-        buffer = Math.max(buffer, other.buffer);
+        double held = Math.max(buffer(), other.buffer());
+        forgotten = false;
+        buffer = held;
+    }
+
+    /**
+     * What the rule counted so far was no failure of this client's release ({@link LateVersion}): the next one counts
+     * from an empty buffer. From any thread.
+     */
+    public void forget() {
+        forgotten = true;
     }
 
     /**
@@ -194,11 +210,11 @@ public final class SubCheck {
     /** True if the rule is on and its buffer is at the threshold; for a rule that knows its settings. */
     public boolean confirmed() {
         CheckSettings s = settings();
-        return s.enabled && buffer >= s.threshold;
+        return s.enabled && buffer() >= s.threshold;
     }
 
     public double buffer() {
-        return buffer;
+        return forgotten ? 0.0D : buffer;
     }
 
     public int violations() {

@@ -69,7 +69,8 @@ final class FastTicks {
         frameTicks = 0;
     }
 
-    void onTick(PlayerContext player, long nanos, long clock, long lowestRtt) {
+    /** {@code room}: how late a tick can be because it waits for the next frame ({@link AnswerFrames#floor}). */
+    void onTick(PlayerContext player, long nanos, long clock, long lowestRtt, long room) {
         long cost = Math.round(length.shortest * (1.0D - DRIFT_ALLOWANCE));
         long answer = player.latency().ackedSequence();
         long next = tickTime + cost;
@@ -87,7 +88,7 @@ final class FastTicks {
         }
         CheckSettings s = rule.settings();
         // In ticks: a frame can run a tick up to a whole tick late, and the next frame the next one on time.
-        long margin = Math.max(length.scaled(Math.round(s.margin * 1e6)), frames.floor(nanos))
+        long margin = Math.max(length.scaled(Math.round(s.margin * 1e6)), room)
                 - Math.round(lowestRtt * RTT_SHARE) + TIMING_NOISE_NANOS;
         if (next - nanos > margin) {
             long use = Math.min(catchUp, next - clock);

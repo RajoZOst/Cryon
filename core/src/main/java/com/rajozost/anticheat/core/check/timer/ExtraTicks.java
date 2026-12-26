@@ -3,6 +3,7 @@ package com.rajozost.anticheat.core.check.timer;
 import com.rajozost.anticheat.core.PlayerContext;
 import com.rajozost.anticheat.core.latency.LatencyTracker;
 import com.rajozost.anticheat.core.latency.TickRate;
+import com.rajozost.anticheat.core.movement.ClientTick;
 import com.rajozost.anticheat.core.version.Protocols;
 
 /**
@@ -34,6 +35,8 @@ final class ExtraTicks {
     private boolean using;
     private long usingSince;
     private int usesWhileUsing;
+    /** {@link PlayerContext#teleportAnswers} at the last packet of {@link #ownGround}. */
+    private long groundAfterAnswer;
 
     ExtraTicks(FastTicks timer) {
         this.timer = timer;
@@ -59,16 +62,31 @@ final class ExtraTicks {
      * (1.9-1.21.1: only when its ground changed; 1.21.2+: when it begins or stops to touch a wall), and ViaVersion's
      * filler only comes when no flying packet came for its 50 ms.
      */
-    void onIdlePacket(PlayerContext player, long nanos) {
+    void onIdlePacket(PlayerContext player, long nanos, boolean onGround) {
         boolean hidden = player.idleFillerHidden();
         long ahead = fillerCounted ? fillerNext - nanos : 0L;
         if (!hidden && (ahead <= FILLER_SLACK_NANOS || Protocols.sendsTickEnd(player.protocol()))) {
             flyingSeen(player.latency());
-        } else if (player.serverProtocol() == Protocols.V1_8) {
+        } else if (player.serverProtocol() == Protocols.V1_8 && !ownGround(player, onGround)) {
             timer.fail(player, FastTicks.FULL_WEIGHT_AT_MS, hidden ? "a status-only packet that changes nothing"
                     : String.format("a status-only packet that changes nothing, %.0fms before the translator's",
                             ahead / 1e6));
         }
+    }
+
+    /**
+     * The client's own after all, once per answer. The first tick after a teleport ends in the same place, in the air as
+     * it has no motion yet, and its packet passes for the answer to the next teleport there. The tick after that finds
+     * the ground again, which only looks like the one reported before the teleports.
+     */
+    private boolean ownGround(PlayerContext player, boolean onGround) {
+        long answers = player.teleportAnswers();
+        if (!onGround || answers == groundAfterAnswer
+                || player.teleportAnswerDoubt() != ClientTick.ANSWER_OR_NEXT_TICK) {
+            return false;
+        }
+        groundAfterAnswer = answers;
+        return true;
     }
 
     void onItemUse(PlayerContext player, boolean begins) {

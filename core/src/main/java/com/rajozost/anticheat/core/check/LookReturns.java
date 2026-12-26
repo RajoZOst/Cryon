@@ -30,6 +30,7 @@ public final class LookReturns {
     private double devPitch;
     private double chance;
     private int covered;
+    private boolean turnedToClick;
     private long home;
 
     private static int slot(long tick) {
@@ -114,24 +115,48 @@ public final class LookReturns {
         devYaw = 0.0D;
         devPitch = 0.0D;
         for (long j = home + 1; j < now; j++) {
-            int q = slot(j);
-            double dy = (double) yaws[q] - yaw;
-            if (dy >= 180.0D || dy < -180.0D) {
-                dy -= 360.0D * Math.floor((dy + 180.0D) / 360.0D);
-            }
-            devYaw = Math.max(devYaw, Math.abs(dy));
-            devPitch = Math.max(devPitch, Math.abs(pitches[q] - pitch));
+            devYaw = Math.max(devYaw, yawFromHome(j));
+            devPitch = Math.max(devPitch, pitchFromHome(j));
         }
         if (devYaw < YAW_MIN + margin || devPitch < PITCH_MIN + margin) {
             return 0;
         }
         covered = 0;
+        turnedToClick = false;
         for (long k = home + 1; k <= now; k++) {
             int c = slot(k);
-            covered += clicks[c] ? 1 : 0;
+            if (clicks[c]) {
+                covered++;
+                // The click is aimed with its tick's look or the one before.
+                turnedToClick |= halfway(k, margin) || halfway(k - 1, margin);
+            }
             clicks[c] = false;
         }
         return covered;
+    }
+
+    /**
+     * Whether the look of a click that the return just found covers was itself turned away, half as far as the excursion
+     * must be (a module may click before its turn is over), and not only the looks around it.
+     */
+    public boolean turnedToClick() {
+        return turnedToClick;
+    }
+
+    private boolean halfway(long tick, double margin) {
+        return yawFromHome(tick) >= (YAW_MIN + margin) / 2 && pitchFromHome(tick) >= (PITCH_MIN + margin) / 2;
+    }
+
+    private double yawFromHome(long tick) {
+        double dy = (double) yaw(tick) - yaw(home);
+        if (dy >= 180.0D || dy < -180.0D) {
+            dy -= 360.0D * Math.floor((dy + 180.0D) / 360.0D);
+        }
+        return Math.abs(dy);
+    }
+
+    private double pitchFromHome(long tick) {
+        return Math.abs(pitch(tick) - pitch(home));
     }
 
     /**

@@ -62,6 +62,44 @@ class InteractReturnTest {
     }
 
     @Test
+    void silentRotationsThatDigBeforeTheTurnIsOverFailInteractD() {
+        // The module turns to the middle of a block at the player's feet in two ticks and digs as soon as its look is on
+        // the block, half the way there.
+        for (int k = 0; k < 8; k++) {
+            look(34.0F, 53.0F);
+            dig(ConnectionEvents.DIG_START, 0, 63, 1);
+            look(17.0F, 59.0F);
+            look(0.0F, 65.0F);
+            look(17.0F, 59.0F);
+            look(34.0F, 53.0F);
+        }
+        // The first is held until the second.
+        assertEquals(7, checks.returnsFailed(), raised.toString());
+        assertTrue(checks.violations(CheckType.INTERACT_D) > 0, raised.toString());
+    }
+
+    @Test
+    void digsOnTheWayBackAreNoSilentRotation() {
+        // A player digs a block, turns to a fight and digs the block again as the look comes back to it: a 0.4-degree
+        // mouse stops twice within a minute on the look it left (#469).
+        for (int fight = 0; fight < 2; fight++) {
+            float other = 0.4F * 11 * fight;
+            look(4.0F, 35.6F + other);
+            dig(ConnectionEvents.DIG_START, 0, 63, 3);
+            look(4.0F, 35.2F);
+            dig(ConnectionEvents.DIG_ABORT, 0, 63, 3);
+            look(76.0F + other, 48.0F);
+            look(128.0F - other, 52.4F);
+            look(60.0F + other, 41.2F);
+            look(11.6F, 36.4F + other);
+            dig(ConnectionEvents.DIG_START, 0, 63, 3);
+            look(6.4F + other, 35.6F);
+            look(4.0F, 35.2F);
+        }
+        assertEquals(0, raised.size(), raised.toString());
+    }
+
+    @Test
     void oneChanceReturnOfACoarseMouseIsNoFailure() {
         // A 0.4-degree mouse comes back to the exact look of a dig once (#325).
         look(10.0F, 5.6F);

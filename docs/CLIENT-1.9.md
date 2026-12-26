@@ -278,9 +278,10 @@ idle ticks (1.9-1.21.1, 1.21.2+ before ViaVersion 5.13) are judged on what a ski
   move threshold. `adjacent()` needs nothing but the fall (world-free); `adjacentInOpenAir()` also uses the rise and
   the horizontal speed where the open-air test has cleared the walls; `adjacentInFreeFall()` also needs the move
   before to be the air step from the one before it (no flight hover, no 1.13+ water sink, no ladder or cobweb).
-- TimerB judges a skipping client only over ticks proven adjacent, in a free fall or by a move too large to follow a
-  skipped tick (`TickSpans.movedEveryTick`), and keeps its balance over the others (Grim's NegativeTimer resets on
-  point-three ticks). From 1.12.2 the client's timer has no clock sync, so no freeze allowance and 100 ms of margin.
+- TimerB judges a skipping client only over ticks proven adjacent, by the exact step of a free flight (`exactFall`), in a
+  free fall or by a move too large to follow a skipped tick (`TickSpans.movedEveryTick`), and keeps its balance over the
+  others (Grim's NegativeTimer resets on point-three ticks). A frame is taken off what each such stretch gains. From
+  1.12.2 the client's timer has no clock sync, so no freeze allowance, and no margin on top of that frame.
 - Paper 1.8.8 ticks the player for every flying packet: idle packets beyond ViaVersion's own (`IdlePacketListener`) and
   use rotations no client sends are extra ticks (TimerA, FastEatA, FastBowA, RegenA). The gaps between the client's
   answers bound its longest frame, and with it TimerA's catch-up time (`docs/checks/timer.md`).
@@ -1094,6 +1095,10 @@ Rules:
   frame, and a frozen one answers nothing. How long its frames are is read from its ticks' arrival (a gap of two ticks
   counts only when the next one follows at once, otherwise a tick was left out), and from its answers' when it is too
   still to send enough of them.
+- BacktrackE counts the holds of a client that skips idle ticks from the age of its oldest unanswered transaction at
+  each of its flying packets and attacks, and, while calm, at each answer (#469).
+- BacktrackF's second rule reads from the ticks a client does send (its attacks are ticks too) whether its frames are
+  long enough to run an idle tick each: then an answer that comes a frame late is no hold (#469).
 - Mobs are tracked with the release's boxes ("Other entities"): hits on them are judged by Reach and Hitbox, and a
   fight with a mob is a fight for every check above, as on 1.8.9.
 - PingSpoofA for 1.19.4+: a keep-alive answered after a later transaction counts only when a flying packet came between

@@ -22,6 +22,13 @@ final class SplitHold {
     static final int ON_TIME = 2;
     static final int WITH_TICK = 1;
     static final int EVIDENCE = 15;
+    /** The wait for one frame that runs a tick, and for the longest a steady frame rate has. */
+    static final int TICK_FRAME_MS = 75;
+    static final int LONG_FRAME_MS = 125;
+    /** Ticks in a row that came without an answer: the client's frames are short. */
+    static final int OWN_FRAMES = 3;
+    /** Late pairs that the last such tick speaks for. */
+    static final int UNSEEN = 5;
     /** Two failures confirm. */
     static final double WEIGHT = 2.0D;
     private static final int RING = 256;
@@ -41,6 +48,10 @@ final class SplitHold {
     private long laterTick;
     /** The last answer came together with the one before it. */
     private boolean together;
+    /** The last ticks came without an answer: {@link #OWN_FRAMES} in a row, or one well after the last answer. */
+    private int ownFrames;
+    /** What is left of {@link #UNSEEN}. */
+    private int unseen;
 
     private int evidence;
     private int maxEvidence;
@@ -63,11 +74,18 @@ final class SplitHold {
         movedAfter[(int) (seqBefore & RING - 1)] = seqBefore;
     }
 
+    /** A flying packet, or an attack of a client that skips idle ticks. */
     void onClientTick(long nanos) {
         lastTick = nanos;
-        if (nanos - lastAnswer <= SAME_FRAME_MS * MS) {
+        long after = nanos - lastAnswer;
+        if (after <= SAME_FRAME_MS * MS) {
             withTick = true;
-        } else if (laterTick == 0L && nanos - lastAnswer > MIN_APART_MS * MS) {
+            ownFrames = 0;
+            return;
+        }
+        ownFrames = after > MIN_APART_MS * MS ? OWN_FRAMES : Math.min(OWN_FRAMES, ownFrames + 1);
+        unseen = UNSEEN;
+        if (laterTick == 0L && after > MIN_APART_MS * MS) {
             laterTick = nanos;
         }
     }
@@ -81,6 +99,7 @@ final class SplitHold {
         long gap = apart - lost;
         // A tick well between the two answers ran in a frame that had the second transaction.
         boolean ticked = withTick && (laterTick == 0L || nanos - laterTick <= SAME_FRAME_MS * MS);
+        boolean noTick = !withTick && lastTick < lastAnswer;
         boolean released = together;
         lastSequence = sequence;
         lastRtt = rttNanos;
@@ -92,11 +111,13 @@ final class SplitHold {
             return;
         }
         judged++;
-        if (ticked || lost <= gap || apart <= MIN_APART_MS * MS) {
-            evidence -= ticked ? WITH_TICK : released ? 0 : ON_TIME;
-            if (evidence <= 0) {
-                clear();
+        boolean behind = lost > gap && apart > MIN_APART_MS * MS;
+        if (behind && player.skipsTicks() && (ticked ? apart > TICK_FRAME_MS * MS : noTick && released)) {
+            if (apart < LONG_FRAME_MS * MS && !shortFrames(apart)) {
+                return;
             }
+        } else if (ticked || !behind) {
+            takeBack(ticked ? WITH_TICK : released ? 0 : ON_TIME);
             check.pass();
             return;
         }
@@ -111,6 +132,28 @@ final class SplitHold {
             check.failWeighted(player, WEIGHT, mean, String.format(java.util.Locale.ROOT,
                     "answers after the moves of others come %.0f ms behind the ones before them (%d late, %.0f%% of all)",
                     mean, of, 100.0D * late / judged));
+        }
+    }
+
+    /**
+     * A late pair of a client that skips idle ticks, as long frames in step with the server's ticks give it too: each
+     * runs a tick, but one that is not sent shows no more than a frame without. The ticks it does send tell, a position
+     * every 20th at least: in long frames they come with the answers. Whether the pair counts.
+     */
+    private boolean shortFrames(long apart) {
+        if (ownFrames >= OWN_FRAMES) {
+            return --unseen >= 0;
+        }
+        if (apart <= TICK_FRAME_MS * MS) {
+            takeBack(WITH_TICK);
+        }
+        return false;
+    }
+
+    private void takeBack(int points) {
+        evidence -= points;
+        if (evidence <= 0) {
+            clear();
         }
     }
 

@@ -251,6 +251,12 @@ final class PacketFuzzer {
      * for 1.21.2-1.21.3, which tick (and sink) in a world without chunks.
      */
     boolean worldEvents;
+    /**
+     * A slow PC on a bad line, set before {@link #run}: 5 to 20 frames a second, now and then up to 30, and
+     * {@link #ROUGH} times as many frames that hang and segments lost either way.
+     */
+    boolean rough;
+    private static final int ROUGH = 8;
     /** Choices of the world events only, so the streams without them stay as they are. */
     private final Random w;
     private boolean serverDead;
@@ -508,7 +514,7 @@ final class PacketFuzzer {
         downBase = (5 + r.nextInt(140)) * MS;
         upJitter = r.nextInt(25) * MS;
         downJitter = r.nextInt(25) * MS;
-        int fps = 30 + r.nextInt(211);
+        int fps = rough ? 5 + r.nextInt(16) : 30 + r.nextInt(211);
         long baseFrame = 1_000_000_000L / fps;
         long frame = baseFrame;
         // M5: sensitivity 20-180 % (0.0-1.0 on the slider is 0-200 %).
@@ -538,7 +544,8 @@ final class PacketFuzzer {
                     frame = baseFrame;
                     rateUntil = frameAt + (10 + r.nextInt(80)) * 1_000_000_000L;
                 } else {
-                    frame = 1_000_000_000L / (r.nextBoolean() ? 10 + r.nextInt(21) : 30 + r.nextInt(211));
+                    frame = 1_000_000_000L / (rough ? 5 + r.nextInt(26)
+                            : r.nextBoolean() ? 10 + r.nextInt(21) : 30 + r.nextInt(211));
                     rateUntil = frameAt + (2 + r.nextInt(18)) * 1_000_000_000L;
                 }
                 rateChanged = !rateChanged;
@@ -568,7 +575,7 @@ final class PacketFuzzer {
                 clientTick(frameAt, done++);
             }
             // A frame now and then takes far longer (a chunk loads, the GC): the ticks behind catch up in one frame.
-            if (r.nextInt(3000) == 0) {
+            if (r.nextInt(rough ? 3000 / ROUGH : 3000) == 0) {
                 long hitch = (100 + r.nextInt(400)) * MS;
                 condition(frameAt, frameAt + hitch, C_HITCH, hitch / MS);
                 frameAt += hitch;
@@ -1643,6 +1650,15 @@ final class PacketFuzzer {
         }
     }
 
+    /**
+     * The other player's tick, also while ours loads its world ({@code Player.isAlwaysTicking}): its interpolation step,
+     * and a new scale counts from here on ({@code LivingEntity.tick}: {@code refreshDirtyAttributes}).
+     */
+    private void tickTarget() {
+        target.tick();
+        cTargetScale = cTargetNextScale;
+    }
+
     private void clientTick(long ct, int index) {
         long at = ct;
         if (lateAnswer != null && --lateIn <= 0) {
@@ -1658,7 +1674,7 @@ final class PacketFuzzer {
             if (++waited >= Protocols.worldLoadTicks(protocol) - 1) {
                 loading = 0;
             }
-            target.tick();
+            tickTarget();
             if (tickEnd && !teleportAnswered) {
                 send(at, endsTick(Pk.flying(false, 0, 0, 0, false, 0, 0, false)));
             }
@@ -1684,7 +1700,7 @@ final class PacketFuzzer {
         }
         if (deadTicks >= 0) {
             deadTick(at);
-            target.tick();
+            tickTarget();
             return;
         }
         // PlayerControllerMP.updateController, before the tick's keys: the slot chosen last tick goes out now.
@@ -1765,11 +1781,9 @@ final class PacketFuzzer {
             windowTick(at);
         }
         move(at);
-        // The other player's interpolation step, after ours (it joined later, so it is later in the entity list).
-        target.tick();
-        // LivingEntity.tick: refreshDirtyAttributes, the new scale from here on.
-        cTargetScale = cTargetNextScale;
         selfScale = selfNextScale;
+        // After ours: it joined later, so it is later in the entity list.
+        tickTarget();
         show();
         headYaw = yaw;
     }
@@ -3256,7 +3270,7 @@ final class PacketFuzzer {
     private void sendAt(long sentAt, Pk k) {
         upSentLast = Math.max(upSentLast, sentAt);
         long arrive = Math.max(sentAt + upBase + (upJitter > 0 ? (long) (r.nextDouble() * upJitter) : 0L), upLast + 1);
-        if (mode == Mode.VANILLA && arrive > stallUntil && r.nextInt(20_000) == 0) {
+        if (mode == Mode.VANILLA && arrive > stallUntil && r.nextInt(rough ? 20_000 / ROUGH : 20_000) == 0) {
             // A lost segment (TCP resend): the packets behind it arrive together.
             stallUntil = arrive + (200 + r.nextInt(600)) * MS;
             condition(arrive, stallUntil, C_UP_STALL, (stallUntil - arrive) / MS);
@@ -3619,7 +3633,7 @@ final class PacketFuzzer {
     private void down(long t, int kind, long a, double b, double c, double d, float yawArg) {
         long arrive = Math.max(t + downBase + (downJitter > 0 ? (long) (r.nextDouble() * downJitter) : 0L),
                 downLast + 1);
-        if (mode == Mode.VANILLA && arrive > downStallUntil && r.nextInt(20_000) == 0) {
+        if (mode == Mode.VANILLA && arrive > downStallUntil && r.nextInt(rough ? 20_000 / ROUGH : 20_000) == 0) {
             // A lost segment on the way down: the client gets everything behind it together, late.
             downStallUntil = arrive + (200 + r.nextInt(600)) * MS;
             condition(arrive, downStallUntil, C_DOWN_STALL, (downStallUntil - arrive) / MS);

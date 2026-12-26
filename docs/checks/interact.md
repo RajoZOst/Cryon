@@ -61,8 +61,13 @@ block. The same eye and rotation candidates as Scaffold are used.
   back). Weight 1 per return. A coarse mouse does come back to the exact look by chance (fuzzer: 4 returns in 1,200
   sessions, steps of 0.20-0.44 degrees, #325), so a return that a hand with this player's mouse step makes more often
   than 2e-5 (`MouseStep.returnChance`) is held: another one within a minute counts for both, alone it is no failure.
+  From 2026-12-26 (#469) the dig itself must have been made at least half that far away (15° and 5°, in its tick or the
+  one before): a player who turned to a fight starts the same block again on the way back to it, and a coarse mouse
+  stopped twice within a minute on the look it left. A silent rotation looks at the block it digs; a dig whose own look
+  misses the block fails the ray test.
   Not judged across a server rotation, a camera on another entity or riding.
-  `InteractReturnTest`: a silent Breaker fails at every dig; 200 hand turns to a block and back, 0 returns.
+  `InteractReturnTest`: a silent Breaker fails at every dig, also when it turns in steps and digs before the turn is
+  over; 200 hand turns to a block and back, and digs on the way back from a fight, 0 returns.
 
 Slack (C, D): 0.03 when the last flying packet left the position out, plus 0.01 (float rounding). InteractD tries
 every rotation with the vanilla table, OptiFine Fast Math and accurate sine, each exactly. `margin` adds blocks. A/B use WallA's eye box (0.03 + 0.001).

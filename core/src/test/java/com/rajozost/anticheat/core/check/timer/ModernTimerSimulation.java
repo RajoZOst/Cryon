@@ -24,7 +24,7 @@ final class ModernTimerSimulation {
     private static final CheckConfig DEFAULTS = CheckConfig.defaults();
 
     /** What the player does for a while; each a stretch of 1 to 4 s picked at random from {@link Config#modes}. */
-    enum Mode { IDLE, WALK, SPRINT, SPRINT_JUMP, SNEAK, FALL, HOVER, SINK, TURN }
+    enum Mode { IDLE, WALK, SPRINT, SPRINT_JUMP, SNEAK, FALL, HOVER, SINK, TURN, JUMP, WALK_JUMP }
 
     static final class Config {
         int protocol = 340;
@@ -32,6 +32,11 @@ final class ModernTimerSimulation {
         boolean tickEnd;
         /** ViaVersion's idle task is seen ({@code nms-player-ticking: false}, or a proxy); else the server ticks. */
         boolean filler;
+        /**
+         * Above 0: ViaVersion runs on the proxy, which names the version so long after the join. Until then the client
+         * is a 1.8 one to the checks; what they report until a second later does not count ({@code VersionHold}).
+         */
+        double namedAfterMs;
         double seconds = 120;
         double pingMs = 40;
         double jitterMs = 10;
@@ -45,6 +50,8 @@ final class ModernTimerSimulation {
         double stallPerSecond;
         double stallMinMs = 100;
         double stallMaxMs = 1500;
+        /** Chance that a packet's segment is lost, either way: it and all behind it wait for the resend. */
+        double packetLoss;
         /**
          * Stalls of the server's path from ViaVersion per second, 200 to 1200 ms: with the filler on a proxy, whatever
          * it sent meanwhile arrives at once; {@code fillerLate}: only the filler's task stands still (a server's main
@@ -57,6 +64,10 @@ final class ModernTimerSimulation {
         /** Right clicks per second while not eating (each a use of its own rotation). */
         double usesPerSecond;
         Mode[] modes = {Mode.IDLE, Mode.WALK, Mode.SPRINT, Mode.SPRINT_JUMP, Mode.SNEAK, Mode.FALL, Mode.TURN};
+        /** Stands still for so many ticks after the join. */
+        int standsTicks = 40;
+        /** Jumps every so many ticks and not before; 0: again as soon as it lands. */
+        int jumpEvery;
 
         // Cheats, from cheatFromMs on.
         double cheatFromMs = 10_000;
@@ -82,6 +93,8 @@ final class ModernTimerSimulation {
         long failedA;
         long failedB;
         long flags;
+        /** Flying packets that {@code mitigation.timer-drop} would have kept from the server. */
+        long dropped;
         /** Seconds from the cheat's start to the first confirmed violation, or -1. */
         double caughtAfter = -1;
         /** Ticks the client ran, and flying packets the server read beyond them (each one a server tick). */
@@ -131,6 +144,9 @@ final class ModernTimerSimulation {
     }
 
     private static final double GROUND_Y = 64.0D;
+    /** Exactly the client's: a tick of free flight proves itself by them ({@code TickGaps.exactFall}). */
+    private static final double JUMP = (double) 0.42F;
+    private static final double DRAG = (double) 0.98F;
 
     private final Config c;
     private final Random rnd;
@@ -158,12 +174,15 @@ final class ModernTimerSimulation {
     private int reminder;
     private boolean sprinting;
     private Mode mode = Mode.IDLE;
-    private int modeTicks = 40;
+    private int modeTicks;
+    private int jumpTick;
     private boolean movedThisTick;
 
     private ModernTimerSimulation(Config config, long seed) {
         this.c = config;
         this.rnd = new Random(seed);
+        this.modeTicks = config.standsTicks;
+        this.jumpTick = config.jumpEvery > 0 ? rnd.nextInt(config.jumpEvery) : 0;
     }
 
     static Result run(Config config, long seed) {
@@ -191,6 +210,10 @@ final class ModernTimerSimulation {
         return c.pingMs / 2 + rnd.nextDouble() * c.jitterMs;
     }
 
+    private double lost() {
+        return c.packetLoss > 0 && rnd.nextDouble() < c.packetLoss ? 200 + c.pingMs + rnd.nextDouble() * 50 : 0;
+    }
+
     private double stalled(double at) {
         return held(stalls, at);
     }
@@ -209,7 +232,7 @@ final class ModernTimerSimulation {
         double delay = t == lastSent ? lastDelay : oneWay();
         lastSent = t;
         lastDelay = delay;
-        lastUp = Math.max(lastUp, stalled(t + delay));
+        lastUp = Math.max(lastUp, stalled(t + delay)) + lost();
         Ev e = new Ev(lastUp, kind);
         up.add(e);
         return e;
@@ -262,7 +285,7 @@ final class ModernTimerSimulation {
                 tx.id = --id == Short.MIN_VALUE ? id = -1 : id;
                 serverWrites.add(tx);
                 down.add(tx);
-                lastDown = Math.max(lastDown, at + oneWay());
+                lastDown = Math.max(lastDown, at + oneWay()) + lost();
                 arrivals.add(lastDown);
             }
             if (s > 3000 && rnd.nextDouble() < c.teleportPerSecond * 0.05D) {
@@ -273,7 +296,7 @@ final class ModernTimerSimulation {
             }
         }
         boolean dips = c.protocol < 340;
-        double t = 1000;
+        double t = JOIN;
         double last = t;
         double adjustment = 1.0D;
         double syncSpan = 0;
@@ -396,18 +419,20 @@ final class ModernTimerSimulation {
                 ground = true;
             }
         } else {
-            boolean jump = mode == Mode.SPRINT_JUMP && ground;
+            boolean due = c.jumpEvery == 0 || jumpTick++ % c.jumpEvery == 0;
+            boolean jump = (mode == Mode.SPRINT_JUMP || mode == Mode.JUMP || mode == Mode.WALK_JUMP) && ground && due;
             boolean onGround = ground;
-            double input = mode == Mode.WALK || sprint ? 0.98D : mode == Mode.SNEAK ? 0.98D * 0.3D : 0.0D;
+            double input = mode == Mode.WALK || mode == Mode.WALK_JUMP || sprint ? 0.98D
+                    : mode == Mode.SNEAK ? 0.98D * 0.3D : 0.0D;
             vx = Math.abs(vx) < 0.003D ? 0.0D : vx;
             if (jump) {
-                vy = 0.42D;
-                vx += 0.2D;
+                vy = JUMP;
+                vx += sprint ? 0.2D : 0.0D;
             }
             vx += input * (sprint ? 1.3D : 1.0D) * (onGround ? 0.1D : 0.02D);
             x += vx;
             y += vy;
-            vy = (vy - 0.08D) * 0.98D;
+            vy = (vy - 0.08D) * DRAG;
             ground = y <= GROUND_Y && (vy <= 0 || onGround && !jump);
             if (ground) {
                 y = GROUND_Y;
@@ -486,10 +511,17 @@ final class ModernTimerSimulation {
         return out;
     }
 
+    /** When the client joins: its first frame. */
+    private static final double JOIN = 1000;
+
     private Result judge(long ticks) {
         Result r = new Result();
         PlayerContext ctx = new PlayerContext(UUID.randomUUID(), "modern");
-        ctx.clientVersion(0, c.protocol);
+        boolean named = c.namedAfterMs == 0;
+        long countsFrom = named ? 0 : nanos(JOIN + c.namedAfterMs + 1000);
+        if (named) {
+            ctx.clientVersion(0, c.protocol);
+        }
         if (c.tickEnd) {
             ctx.clientTickEnd(0);
         }
@@ -498,6 +530,11 @@ final class ModernTimerSimulation {
         }
         long[] now = {0};
         TimerChecks timer = new TimerChecks(() -> DEFAULTS, v -> {
+            if (now[0] < countsFrom) {
+                return;
+            }
+            r.failedA += v.check == CheckType.TIMER_A ? 1 : 0;
+            r.failedB += v.check == CheckType.TIMER_B ? 1 : 0;
             if (v.confirmed) {
                 r.flags++;
                 if (r.caughtAfter < 0) {
@@ -521,18 +558,23 @@ final class ModernTimerSimulation {
                 }
             }
             now[0] = nanos(e.at);
+            if (!named && e.at >= JOIN + c.namedAfterMs) {
+                named = true;
+                ctx.clientVersion(now[0], c.protocol);
+            }
             if (e.kind == USE) {
                 uses.take(ctx);
                 ctx.clientBlockPlace(now[0], ConnectionEvents.PLACE_FACE_USE_ITEM);
                 continue;
             }
-            if (e.kind == FLYING && e.pos && e.look && uses.offer(c.protocol, ctx.self(), ctx.pendingTeleports(),
+            if (e.kind == FLYING && e.pos && e.look && uses.offer(ctx.protocol(), ctx.self(), ctx.pendingTeleports(),
                     now[0], e.x, e.y, e.z, e.yaw, e.pitch, e.ground, ctx)) {
                 continue;
             }
             uses.flush(ctx.self(), ctx);
             if (e.kind == FLYING) {
                 ctx.clientFlying(now[0], e.pos, e.x, e.y, e.z, e.look, e.yaw, e.pitch, e.ground);
+                r.dropped += timer.takeExcessTick() ? 1 : 0;
             } else if (e.kind == CLIENT_TX) {
                 ctx.clientTransaction(now[0], 0, e.id, true);
             } else {
@@ -541,8 +583,6 @@ final class ModernTimerSimulation {
             }
         }
         r.ticks = ticks;
-        r.failedA = timer.failures(CheckType.TIMER_A);
-        r.failedB = timer.failures(CheckType.TIMER_B);
         r.maxAheadMs = timer.maxAheadNanos() / 1.0E6D;
         r.maxSlowMs = timer.maxSlowNanos() / 1.0E6D;
         return r;

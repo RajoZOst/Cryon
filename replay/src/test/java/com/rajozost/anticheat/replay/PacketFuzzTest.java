@@ -117,12 +117,6 @@ class PacketFuzzTest {
     /** Open false positives the fuzzer found, by check id (see {@link Known}). */
     static final Map<String, Known> KNOWN = new TreeMap<>();
 
-    static {
-        KNOWN.put("BacktrackF", new Known(1, "an uplink stall while the target turns: one failure, nothing confirmed"));
-        KNOWN.put("HitSelectB", new Known(1, "#469: clicks at random came within a tick of being hit in 3 engagements in a row:"
-                + " one failure, nothing confirmed"));
-    }
-
     /**
      * A client version: its protocol, for 1.21.2+ whether ViaVersion 5.13+ ends its ticks, for one that skips idle ticks
      * whether ViaVersion on the proxy fills them, and the server it is on; with {@link #teleports}, one the server
@@ -137,6 +131,8 @@ class PacketFuzzTest {
         final PacketFuzzer.TeleportAnswer teleports;
         /** {@link PacketFuzzer#worldEvents}. */
         boolean worldEvents;
+        /** {@link PacketFuzzer#rough}. */
+        boolean rough;
         final int server;
         final String name;
         /** {@link PacketFuzzer#tickCommands}. */
@@ -195,8 +191,23 @@ class PacketFuzzTest {
         }
 
         Client withWorldEvents() {
-            Client c = modernServer() ? new Client(protocol, server, tickCommands) : new Client(protocol, tickEnd, fills);
+            Client c = copy();
             c.worldEvents = true;
+            return c;
+        }
+
+        /** The same player on a slow PC and a bad line. */
+        Client onSlowPc() {
+            Client c = copy();
+            c.rough = true;
+            return c;
+        }
+
+        private Client copy() {
+            Client c = modernServer() ? new Client(protocol, server, tickCommands)
+                    : new Client(protocol, tickEnd, fills, namedAfter, teleports);
+            c.worldEvents = worldEvents;
+            c.rough = rough;
             return c;
         }
 
@@ -210,7 +221,7 @@ class PacketFuzzTest {
 
         @Override
         public String toString() {
-            return name;
+            return rough ? name + "+slow" : name;
         }
     }
 
@@ -264,11 +275,6 @@ class PacketFuzzTest {
     /** Open false positives of {@link #modernServer}, as {@link #KNOWN}. */
     static final Map<String, Known> KNOWN_MODERN = new TreeMap<>();
 
-    static {
-        KNOWN_MODERN.put("TimerB", new Known(1, "#469: a frame of 200 to 350 ms leaves the ticks 1 to 2 ms over the margin,"
-                + " one failure, nothing confirmed"));
-    }
-
     /** The releases {@link #filled} cycles through: those whose idle ticks ViaVersion on the proxy fills. */
     static final Client[] FILLED = {
             new Client(Protocols.V1_9, false, true), new Client(340, false, true), new Client(404, false, true),
@@ -291,11 +297,6 @@ class PacketFuzzTest {
 
     /** Those of {@link #worlds}: {@link #KNOWN_VERSIONS}' and its own. */
     static final Map<String, Known> KNOWN_WORLDS = new TreeMap<>(KNOWN_VERSIONS);
-
-    static {
-        KNOWN_WORLDS.put("TimerB", new Known(1, "a frame of half a second: ticks 49 ms behind the clock, one failure, nothing"
-                + " confirmed"));
-    }
 
     /** Those of {@link #teleports}. */
     static final Map<String, Known> KNOWN_TELEPORTS = new TreeMap<>();
@@ -357,6 +358,7 @@ class PacketFuzzTest {
                     client.namedAfter, client.server);
             f.worldEvents = client.worldEvents;
             f.tickCommands = client.tickCommands;
+            f.rough = client.rough;
             if (client.teleports != null) {
                 f.teleports(client.teleports);
             }
@@ -816,6 +818,64 @@ class PacketFuzzTest {
             c = new Client(c.protocol, c.server, true);
             return (seed / 5 & 1L) == 0L ? c : c.withWorldEvents();
         }, KNOWN_MODERN);
+    }
+
+    /**
+     * Timer alone, for every kind of client on a slow PC and a bad line ({@link PacketFuzzer#rough}): no tick fails, so
+     * lag and a low frame rate never drop one ({@code mitigation.timer-drop}), set back or weaken a hit (#34).
+     */
+    @Test
+    void timerOnSlowPcs() throws IOException {
+        List<String> failed = new ArrayList<>();
+        CheckConfig cfg = CheckConfig.defaults();
+        for (long seed : seeds(9_700_001)) {
+            Run r = new Run(seed, PacketFuzzer.Mode.VANILLA);
+            r.client = anyClient(seed).onSlowPc();
+            r.counts = new int[PacketFuzzer.KINDS.length];
+            r.trace = trace(seed, r.mode, r.client, ticks(2400), r);
+            PlayerContext ctx = new PlayerContext(UUID.randomUUID(), r.id());
+            long[] at = new long[1];
+            String[] first = new String[1];
+            TimerChecks timer = new TimerChecks(() -> cfg, v -> {
+                if (first[0] == null) {
+                    first[0] = String.format(Locale.ROOT, "%s at %.2f s during %s: %s", v.check.id(), at[0] / 1e9,
+                            during(r, at[0]), v.detail);
+                }
+            });
+            ctx.addTickListener((player, nanos) -> at[0] = nanos);
+            ctx.addListeners(timer);
+            new TraceReader(new ByteArrayInputStream(r.trace)).replay(ctx);
+            assertTrue(timer.evaluatedTicks() > 0, r.id());
+            if (first[0] != null || timer.excessTicks() > 0) {
+                dump(r);
+                failed.add(r.id() + ": " + timer.failures(CheckType.TIMER_A) + " ticks failed TimerA and "
+                        + timer.failures(CheckType.TIMER_B) + " TimerB, first " + first[0]);
+            }
+        }
+        assertTrue(failed.isEmpty(), "legitimate ticks failed:\n  " + String.join("\n  ", failed));
+    }
+
+    /** By turns 1.8.9, the other versions, filled idle ticks, teleports and modern servers, with and without deaths. */
+    private static Client anyClient(long seed) {
+        long next = seed / 8;
+        switch ((int) (seed % 8)) {
+            case 0:
+                return V1_8;
+            case 1:
+                return V1_8.withWorldEvents();
+            case 2:
+                return version(next);
+            case 3:
+                return version(next).withWorldEvents();
+            case 4:
+                return filled(next);
+            case 5:
+                return teleportedClient(next).teleported(PacketFuzzer.TeleportAnswer.VANILLA);
+            case 6:
+                return modern(next);
+            default:
+                return modern(next).withWorldEvents();
+        }
     }
 
     private static void vanillaRuns(String title, String test, long base, java.util.function.LongFunction<Client> pick,

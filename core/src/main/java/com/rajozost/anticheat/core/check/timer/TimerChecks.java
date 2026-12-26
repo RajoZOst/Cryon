@@ -8,6 +8,7 @@ import com.rajozost.anticheat.core.check.CheckType;
 import com.rajozost.anticheat.core.check.ViolationSink;
 import com.rajozost.anticheat.core.latency.LatencyTracker;
 import com.rajozost.anticheat.core.latency.TickRate;
+import com.rajozost.anticheat.core.util.MinWindow;
 import com.rajozost.anticheat.core.version.Protocols;
 import com.rajozost.anticheat.core.version.TickGaps;
 
@@ -25,13 +26,15 @@ import java.util.function.Supplier;
  *
  * <p><b>Clients that skip idle ticks</b> (1.9-1.21.1 through ViaVersion) only look slower for it, so TimerA needs nothing
  * else. TimerB judges only ticks that the client's own motion proves came right after the previous packet
- * ({@link TickGaps#adjacentInFreeFall}, {@code movedEveryTick}). A translator's own status-only packets are not the
- * client's ticks and never reach it. <b>1.21.2+</b>: every tick ends with a flying packet, but ViaVersion counts a
- * teleport answer and the packet before a use as that tick's movement, so TimerB gives a tick back for each.
+ * ({@link TickGaps#exactFall}, {@link TickGaps#adjacentInFreeFall}, {@code movedEveryTick}). A translator's own
+ * status-only packets are not the client's ticks and never reach it. <b>1.21.2+</b>: every tick ends with a flying
+ * packet, but ViaVersion counts a teleport answer and the packet before a use as that tick's movement, so TimerB gives
+ * a tick back for each.
  *
  * <p><b>Modern servers</b> read the client's own {@code CLIENT_TICK_END}: nothing is given back. Ticks are as long as
  * {@code /tick} makes them ({@link TickRate}): TimerA counts the shortest length the client may run, TimerB the longest,
- * and a change starts both again as a join does.
+ * and a change starts both again as a join does. So does the version a proxy names after the join: until then the
+ * translator's packets for skipped ticks counted as the client's.
  */
 public final class TimerChecks extends CheckFamily implements PlayerContext.TickListener,
         PlayerContext.TeleportAnswerListener, PlayerContext.TransactionListener, PlayerContext.UseRotationListener,
@@ -42,6 +45,8 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
      * downlink is full of chunks while the uplink is fast, so the first round trips say nothing about the uplink.
      */
     private static final long LOWEST_RTT_RISE_NANOS = 100_000L;
+    /** {@link #certainRtt}: on a line with more jitter than ping, short round trips are this far apart. */
+    private static final long RTT_WINDOW_NANOS = 60_000_000_000L;
 
     private final TickLength length = new TickLength();
     private final FastTicks fast = new FastTicks(sub(CheckType.TIMER_A), length);
@@ -54,11 +59,16 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
     /** {@code UseTicks.stillUseRotations} already given back to TimerB. */
     private long seenUseTicks;
     private int seenRateChanges;
+    /** The release the ticks so far were counted as. */
+    private int protocol = Protocols.V1_8;
 
     private boolean started;
     private long lastTickNanos;
     private long lastAckNanos;
     private long lowestRtt;
+    private final MinWindow rtts = new MinWindow(RTT_WINDOW_NANOS);
+    /** 1.9+: the longest frame that may have ended since the last tick, by its answers. */
+    private long longestFrame;
     private long evaluatedTicks;
 
     public TimerChecks(Supplier<CheckConfig> config, ViolationSink sink) {
@@ -84,9 +94,11 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
             seenRateChanges = rate.changes();
             length.shortest = rate.shortest();
             length.longest = rate.longest();
-            started = false;
-            fast.frames.restart();
-            slow.restart();
+            restart();
+        }
+        if (player.protocol() != protocol) {
+            protocol = player.protocol();
+            restart();
         }
         long gap = nanos - lastTickNanos;
         lastTickNanos = nanos;
@@ -98,6 +110,7 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
         long ack = latency.lastAckNanos();
         if (ack != lastAckNanos) {
             lastAckNanos = ack;
+            rtts.add(nanos, latency.lastRttNanos());
             fast.frames.onFirstTick(nanos, nanos - ack, gap);
         }
         long rtt = latency.lastRttNanos();
@@ -110,8 +123,30 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
             return;
         }
         evaluatedTicks++;
-        fast.onTick(player, nanos, clock, lowestRtt);
-        slow.onTick(player, nanos, gap, clock, proven);
+        long room = fast.frames.floor(nanos);
+        fast.onTick(player, nanos, clock, certainRtt(nanos, room), room);
+        slow.onTick(player, nanos, gap, frozen(player, nanos, ack), clock, room, proven);
+        longestFrame = 0L;
+    }
+
+    private void restart() {
+        started = false;
+        fast.frames.restart();
+        slow.restart();
+    }
+
+    /** For at most how long the client stood still before this tick. Idle ticks send nothing, but it still answers. */
+    private long frozen(PlayerContext player, long nanos, long ack) {
+        return player.skipsTicks() ? Math.max(longestFrame, nanos - ack) : Long.MAX_VALUE;
+    }
+
+    /**
+     * The round trip that TimerA takes half of as certain. A client at 20 fps or less may run a tick a whole tick late,
+     * which is the margin, so there half of it must be: the lowest of the last minute. Shorter frames leave room for a
+     * line's jitter to lift the lowest one for a while.
+     */
+    private long certainRtt(long nanos, long room) {
+        return room < length.longest ? lowestRtt : Math.min(lowestRtt, rtts.min(nanos));
     }
 
     /** The client certainly ran no tick between the previous packet and this one. */
@@ -132,19 +167,19 @@ public final class TimerChecks extends CheckFamily implements PlayerContext.Tick
             }
             seenUseTicks = uses;
         }
-        return !skips || moved || gaps.adjacentInFreeFall();
+        return !skips || moved || gaps.exactFall() || gaps.adjacentInFreeFall();
     }
 
     @Override
     public void onTransactionAck(PlayerContext player, long sequence, long rttNanos, long nanos) {
         if (Protocols.newerThan18(player.protocol())) {
-            fast.frames.onAnswer(nanos, rttNanos, lowestRtt);
+            longestFrame = Math.max(longestFrame, fast.frames.onAnswer(nanos, rttNanos, lowestRtt));
         }
     }
 
     @Override
-    public void onIdlePacket(PlayerContext player, long nanos) {
-        extra.onIdlePacket(player, nanos);
+    public void onIdlePacket(PlayerContext player, long nanos, boolean onGround) {
+        extra.onIdlePacket(player, nanos, onGround);
     }
 
     @Override
