@@ -39,6 +39,7 @@ CI's run. Output: `replay/build/fuzz-report.md` (CI step summary), the traces of
 | `versionsChaos` | 4000001, ... | As `chaos`, one version per seed. |
 | `worlds` | 9000001, ... | Vanilla with world events: death and respawn, a plugin's world change (S07, S08, the columns 0-40 ticks later), columns sent again, other players' blocks. Every fifth seed 1.8.9, every fifth with the filler, the others one version per seed (`KNOWN_WORLDS`). `-Dfuzz.world=<mask>`: 1 deaths, 2 world changes, 4 columns, 8 blocks. |
 | `worldsChaos`, `worldsMemory` | 10000001, ..., 11000001, ... | As `chaos` and `memory`, with the world events. |
+| `timerOnSlowPcs` | 9700001, ... | Only Timer, on every kind of client above by turns with a slow PC and a bad line (`PacketFuzzer.rough`: 5-20 fps, eight times the hitches and lost segments): no tick fails, so lag never causes a Timer mitigation (#34). |
 | `versionsMemory` | 5000001-5000003 | As `memory`, for 1.7.10, 1.12.2 (skipping idle ticks) and 1.21.11 (tick end). |
 | `deterministic` | 42 | Both modes, 1.8.9, 1.7.10, 1.12.2 and 1.21.11: same seed, same bytes. |
 
@@ -188,6 +189,8 @@ None (2026-12-22, CI's 300 version seeds).
 
 | Finding | Where | Proof |
 |---|---|---|
+| TimerB at 5-20 fps on clients that skip idle ticks (`timerOnSlowPcs`, 5 of 300 seeds; `modernServer` and #469 at 13 fps): a frame's later ticks did not take their time, and jumps in step with the frames gained up to a frame each | `SlowTicks.stretchEnds`: they do, and a frame is taken off each stretch's gain | `TimerLagTest` (5 of its 6 tests fail before); 0 of 6,000 such seeds after |
+| TimerB on a hitch over a death or world change (`worlds`, seed 9000175; not confirmed): the silence until the `S07`'s new player counted as slowness | `SlowTicks`: the first tick after it proves only itself | `TimerChecksTest.theSilenceUntilARespawnIsNotASlowTimer` (fails before) |
 | TimerB on a hitch soon after a world change (`modernServerWorlds`, 1 of 300 seeds, not confirmed): the first tick after a gap longer than the check's window was judged without the ticks that catch up right behind it | `MinWindow.hold`: the balance from before the gap still counts | `TimerChecksTest.aHitchSoonAfterLostTicksIsNotASlowTimer` (fails before) |
 | BacktrackA on a 1.13.2 client at 10 fps (`worlds`, seed 9000146), while 1.9+ clients' answers became a sign that they run: the line split one frame's answers by 17 ms, and the first passed for an earlier frame | `LagChecks.earlierFrame`: the last tick, or an answer over 50 ms before (#376) | `ViaBacktrackTest`, "13 fps, jitter 50" (fails before) |
 | BlinkF on two uplink stalls of 0.7-0.8 s within 30 s (`worlds`, seed 9005404, 1.12.2): one short outage of the line looks like one short Blink | `LagChecks`: the first pair of a series is reported with the next Blink failure only (#461) | `LagChecksTest.aFirstPairOfShortStallsWaitsForMore`; 0 reported in 4,682 seeds |

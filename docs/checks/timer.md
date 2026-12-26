@@ -37,6 +37,7 @@ most of it (the lowest RTT may rise by 2 ms per second, so a ping that goes up i
 a 1% timer or a 1-second burst at high ping visible sooner. The lowest RTT starts at 0 at join and rises the same
 2 ms per second: right after join the downlink is full of chunks, so the first round trips can be seconds long while
 the uplink is fast, and taking half of them off the margin flagged legit ticks (fixed 2026-11-28, see "Measured").
+A client at 20 fps or less takes the lowest RTT of the last minute instead (see "Lag and low frame rates").
 3 ms are added back for timing noise (1 ms from 2026-12-19, 3 since 2026-12-23): a client at 10 fps on localhost runs its ticks 49.95 ms apart plus a
 little scheduling noise, and the live test's tabbed-out 10 fps bot failed TimerA twice by 0.04 and 0.06 ms. In the
 simulator the cost is at most 0.5 s on any first alert.
@@ -61,7 +62,8 @@ client up to 1% slow is tolerated: clock drift). The time between two ticks coun
 ticks at all (death screen, world loading, a frozen window) adds at most two ticks' worth; answers that waited on the
 line count in full when they come (see "Queues on the line"). A tick that follows time with the
 camera on another entity (`S43`, spectator mode) gains at most one tick's worth: the client ran its ticks there
-without sending them (M1), so only that tick is proven (2026-12-21). The balance starts at, and never goes below,
+without sending them (M1), so only that tick is proven (2026-12-21). The same for the first tick after a respawn or a
+world change (`S07`, 2026-12-26): a dead client sends nothing until its new player. The balance starts at, and never goes below,
 −150 ms, deeper by what may be waiting on the line. The check judges the lowest balance over the last 150 ms of arrival time: when the clock jumps
 and the ticks the client ran meanwhile arrive in the same moment, the spike is gone before it counts, while a slow
 client stays up.
@@ -89,9 +91,10 @@ the red team:
 - Dip escalation by repeated gaps (§3): a gap counts only over 800 ms, and a hold that long is caught by BlinkB. New attack `timer-slow-blink` (a slow timer behind
   holds of any length and period): the same as without holds. A pause in which the frames stop loses its ticks
   in vanilla as well, so it is credited at most 150 ms whatever the dip.
-- No reset on death, respawn or teleport (§6): the checks model the client's clock, which none of those touch (a dead
-  player keeps ticking, a teleport answer is not a tick), and a catch-up grant already ends with its frame. A reset
-  would let a cheater clear TimerB evidence by respawning.
+- No reset on death, respawn or teleport (§6): the checks model the client's clock, which none of those touch (a
+  teleport answer is not a tick), and a catch-up grant already ends with its frame. A reset would let a cheater clear
+  TimerB evidence by respawning. Since 2026-12-26 only the silence before the first tick after an `S07` proves nothing:
+  the balance stays (`respawnsDoNotHideASlowTimer`).
 - One `grantClock` for 32 grants (§7): a grant is only made when the frame changes, after all older ones are settled,
   so at most one is live (since 2026-12-24 `FastTicks` keeps only that one). `takeExcessTick` (§12): single writer, read right after its flying packet on the network
   thread; other readers use `excessTicks` (cumulative).
@@ -130,7 +133,7 @@ the small default.
 |---|---|---|
 | threshold | 2.5 | 2.5 |
 | decay (per passed tick) | 0.002 | 0.002 |
-| margin (ms) | 50, minus half the lowest recent RTT | 300 (30 without a freeze in the last 30 s) |
+| margin (ms) | 50, minus half the lowest recent RTT | 300 (30 without a freeze in the last 30 s; 0 for a 1.12.2+ client that skips idle ticks) |
 
 ## Measured (2026-10-20)
 
@@ -386,7 +389,7 @@ sessions of 5 minutes with a failure, of 60 per row:
 | 150 ± 20 ms, 60 fps | every 67 s, 100-400 ms | every 5 s, 160-480 ms | 14 | 1 |
 
 One session per row was confirmed before, none is now. The four that are left lost ticks to two or more world changes
-within 10 s, so the client really is that far behind.
+within 10 s; since 2026-12-26 a world change adds nothing to the balance (see "Lag and low frame rates").
 
 What it costs: a slow timer on a clean line is confirmed 0.1 s later (5 % slower: 6.24 s instead of 6.19), one at a
 fifth of the speed after 1.1 s instead of 0.8. With a hitch every 10 s at 150 ± 40 ms the old rule counted the hitches'
@@ -433,11 +436,11 @@ own 50 ms clock. They are now judged (only flags) instead of skipped:
 - A status-only packet with unchanged onGround is not a tick (`PlayerContext.tickStatusOnly`): TimerA/C count only
   ticks the client really sent, which a fast timer still speeds up.
 - TimerB judges only ticks proven to have come right after the previous one: `TickGaps.adjacentInFreeFall()` (the fall
-  between them is larger than a skipped tick could hide) or, from 2026-12-22, `TickSpans.movedEveryTick()` (the
-  player moved farther than a tick after a skipped one can: walking, sprinting, jumping). An unproven tick keeps the
+  between them is larger than a skipped tick could hide), from 2026-12-22 `TickSpans.movedEveryTick()` (the player moved
+  farther than a tick after a skipped one can: walking, sprinting, jumping), or from 2026-12-26 `TickGaps.exactFall()`
+  (the move is exactly the next one of a free flight, which also proves the rise of a jump). An unproven tick keeps the
   balance and moves its clock up to the present, so the slowness of a sprint adds up across the stops in between (Grim's
-  NegativeTimer starts over). From 2026-12-22 (#302)
-  the fall must be a free one: the move into the previous packet is the air step `(dy - 0.08) * 0.98` from the move
+  NegativeTimer starts over). From 2026-12-22 (#302) the fall must be a free one: the move into the previous packet is the air step `(dy - 0.08) * 0.98` from the move
   before it. Without the world the fall alone also "proved" a hover in flight (dy 0) and a 1.13+ player sinking in
   water (0.025 a tick, under the threshold), which skip ticks: 2 of 300 fuzzer version seeds (1.14.4 and 1.9, both
   hovering) failed TimerB.
@@ -456,9 +459,13 @@ reminder, tick end, idle filler, use rotations, teleports; freezes, stalls on ei
 `TimerModernClientTest` runs it. What it showed, and the rules since:
 
 - **Margins of TimerB.** From 1.12.2 (protocol 340) the client's timer is plain elapsed time, without the 1.8.9 clock
-  sync that dips after a freeze: no freeze allowance, and a third of the margin (100 ms) instead of the whole one within
-  30 s of a freeze and for clients that skip ticks. 1.9-1.12.1 keep the whole margin and the allowance. A client that
-  reports every tick has the calm share as before. 1.8.9 and 1.7 are unchanged.
+  sync that dips after a freeze, so there is no freeze allowance and never the whole margin: 100 ms within 30 s of a
+  freeze, else 30. Up to 1.12.1 the allowance and the whole margin (300 ms) stay for those 30 s. A client that skips idle
+  ticks pays for its frames in each stretch instead (next section) and from 1.12.2 has no margin on top; up to
+  2026-12-26 it always had 100 ms, or 300 up to 1.12.1.
+- **Standing still is no freeze (2026-12-26).** A client that skips idle ticks sends nothing for up to a second. Up to
+  1.12.1 that passed for a freeze, so a player who stood still now and then always had the whole margin and a new second
+  of allowance. A frozen client answers nothing either, so the gap between the answers must be as long.
 - **Catch-up time only for a frame that long.** The answers to the plugin's transactions are written once a frame, so
   their gaps bound the longest frame a 1.9+ client can have had. A catch-up grant (TimerA) is limited to it: ticks held
   back while standing still and released on the first step got the whole grant before, because their silence looks like
@@ -482,25 +489,78 @@ reminder, tick end, idle filler, use rotations, teleports; freezes, stalls on ei
 - **onGround after a teleport.** A 1.9+ client answers a teleport with onGround false but keeps its own state, so the
   packets after it are compared with the ground of the last real tick (`SelfState.tickGround`), not with the answer's.
 
-Measured (40 ± 10 ms, 60 fps, mean time to the first flag in 4 runs of 110 s; "-": never). Before, a client with
-ViaVersion's tick end was judged in every tick already:
+Measured (40 ± 10 ms, 60 fps, 20 runs of 110 s, mean time to the first flag of the runs that caught it; an arrow is the
+change of 2026-12-26). Before 2026-12-22 a client that skips idle ticks was not judged at all:
 
-| Cheat | 1.9-1.12.1 | 1.12.2+ | 1.21.2+ tick end | Before (skipping / tick end) |
-|---|---|---|---|---|
-| 0.9x sprinting | 9 s | 4 s | 4 s | - / 8 s |
-| 0.8x sprint jumping | 13 s | 7 s | 2 s | - / 4 s |
-| 0.8x, all kinds of movement | 25 s | 6 s | 2 s | - / 4 s |
-| 0.9x with 5 right clicks a second | 49 s | 22 s | 15 s | - / 26 s |
-| TimerRange (3 ticks 0.45x, 5 ticks 1.5x, every 43) | 1 of 4 runs | 40 s | 11 s | - / 17 s |
-| 10 ticks held while idle, run at the first step | 6-10 s | 3-10 s | 3-6 s | - / - |
-| 5 ticks held | 17 s | 17-23 s | 8 s | - / - |
-| 1 status-only packet more a tick | 0.1 s | 0.1 s | 1 s | - / 1 s |
-| 3 use rotations a tick (1.17+) | | 5 s | 5 s | - / - |
-| 6 ticks 0.67x, 10 ticks 1.43x | 4 s | 4 s | 4 s | the same |
-| 1.05x | 6 s | 6-9 s | 4 s | the same |
+| Cheat | 1.9-1.12.1 | 1.12.2-1.21.1 | 1.21.2+ tick end |
+|---|---|---|---|
+| 0.9x sprinting | 9 s | 4 → 3 s | 4 s |
+| 0.8x sprint jumping | 12 → 4 s | 6 → 2 s | 2 s |
+| 0.8x, all kinds of movement | 19 → 10 s | 9 → 4-6 s | 2 s |
+| 0.9x, all kinds of movement | 15 of 20 → 18 s | 14-20 → 6-8 s | 4 s |
+| 0.95x, all kinds of movement | 2 of 20 → 33 s | 15 of 20 → 19-27 s | 9 s |
+| 0.9x with 5 right clicks a second | 12 of 20 → 19 s | 14-17 → 7-10 s | 8 s |
+| TimerRange (3 ticks 0.45x, 5 ticks 1.5x, every 43) | 1 of 20 → 34 s | 14-18 of 20 → 20-26 s | 11 s |
+| 10 ticks held while idle, run at the first step | 7 s | 7-8 s | 7 s |
+| 5 ticks held | 19 s | 19-20 s | 10 s |
+| 1 status-only packet more a tick | 0.1 s | 0.1 s | 1 s |
+| 3 use rotations a tick (1.17+) | | 5 s | 5 s |
+| 6 ticks 0.67x, 10 ticks 1.43x | 7 s | 6-7 s | 5 s |
+| 1.05x | 7 s | 7-8 s | 5 s |
 
 Legit: 53,760 runs of 200 s (ping 2-300 ms, jitter 0-200 ms, 5-240 fps, freezes, stalls on both sides of ViaVersion,
-teleports, right clicks): no TimerA or TimerB failure, no flag. The largest TimerB balance from 1.12.2 on is 93 ms of the 100. Corpus and simulator baseline unchanged.
+teleports, right clicks): no TimerA or TimerB failure, no flag. Corpus and simulator baseline unchanged.
+
+## Lag and low frame rates (2026-12-26, #34)
+
+A tick that fails TimerA is dropped (`mitigation.timer-drop`), a confirmed TimerA sets back and a confirmed TimerB
+weakens the player's hits. So no tick of a legitimate client may fail either, however slow its PC or bad its line:
+
+- `TimerLagTest`: 1.7.10, 1.8.9, 1.21.11 through ViaVersion and on a modern server, and six releases that skip idle
+  ticks (with and without ViaVersion's filler), at 144, 60, 30, 20, 13, 10, 7 and 5 fps on seven lines (steady, jitter,
+  more jitter than ping, lost segments, hitches, stalls, everything), and jumps at exact frame rates.
+- `PacketFuzzTest.timerOnSlowPcs`: Timer alone on the packet fuzzer's clients at 5 to 20 fps with eight times as many
+  frames that hang and segments that are lost, 300 seeds in CI (`docs/FUZZ.md`).
+
+What they found, all false flags but the last:
+
+- **Several ticks a frame (TimerB, clients that skip idle ticks).** Below 20 fps the first tick of a frame got the whole
+  frame's time, and a later one that nothing proved did not take its 50 ms, although a tick that sends a packet was run.
+- **Jumps in step with the frames (TimerB, the same clients).** Such a client is judged in stretches of proven ticks. A
+  stretch may begin with a tick that ran at once and end with one that waited for its frame, and at an exact frame rate
+  (vertical sync, a frame limit) every jump does so alike: 12 ticks are 18 frames at 30 fps. The balance rose with each
+  one, until a player who only jumped was confirmed. A frame (`AnswerFrames.floor`) is taken off each stretch's gain
+  now, and at 20 fps or less the stretch's last frame does not count at all: the client may have landed in the frame's
+  first tick and stood still in the others, which send nothing.
+- **Death and world changes (TimerB).** A dead client's body ticks 20 times more and then sends nothing until the `S07`
+  (M1). A hitch over its last packet and the silence each gave up to 100 ms.
+- **A slow PC on a line with more jitter than ping (TimerA, all clients).** At 20 fps or less a tick can run a whole tick
+  late, which is the 50 ms margin, so half of the RTT taken off it must be certain. The lowest one rises 2 ms a second,
+  and on such a line short round trips are far apart. At these frame rates it is the lowest of the last minute now. A 1 %
+  timer there is confirmed up to a second later (16.9 s instead of 15.9); above 20 fps nothing changes.
+- **Standing still passed for a freeze (TimerB, 1.9-1.12.1)**: no false flag, but it hid slow timers (section before).
+
+| Legit sessions with a failure | Before | Now |
+|---|---|---|
+| TimerB, fuzzer seeds as above, clients that skip idle ticks | 83 of 3,000 (47 confirmed) | 0 of 6,000 |
+| TimerB, 5 minutes at 4-20 fps, any line, 1.12.2-1.21.1 | 265 of 12,000 | 0 of 12,000 |
+| The same, 1.9-1.12.1 | 31 of 12,000 | 0 of 12,000 |
+| 1.9-1.12.1, 4-60 fps, frames that hang up to 3 s | 5 of 12,000 | 2 of 12,000 |
+| TimerB, 2 minutes at 4-80 fps, 127 rates that divide a screen's, nine kinds of movement | 3,317 of 82,296 (2,677 confirmed) | 0 of 82,296 |
+| TimerB, 2 minutes at 117 such rates of 5-31 fps, a jump every 13 to 32 ticks | 1,176 of 46,800 (1,004 confirmed) | 0 of 46,800 |
+| TimerA, 1.8.9, 4-20 fps, ping under 12 ms, jitter 15-80 ms | 110 of 4,000 | 0 of 4,000 |
+
+The two sessions left are 1.9 and 1.12 clients whose frames hang for 1.3 to 3.5 s seven to eleven times in half a
+minute: their timer then runs at half speed for real, beyond the allowance. The largest legitimate balance of a 1.12.2-1.21.1 client was
+193 ms before and is −35 ms now.
+
+| Slow timer confirmed within 80 s, of 3,456 sessions each (six releases, 12-240 fps, six lines) | 0.95x | 0.9x | 0.8x | 0.6x |
+|---|---|---|---|---|
+| Before | 1,926 | 3,272 | 3,452 | 3,456 |
+| Now | 3,336 | 3,456 | 3,456 | 3,456 |
+
+No verdict on the 192 real traces changed, and the red team's timer and tickbase rows are the same. There is no real
+trace of a client that skips idle ticks yet: for those this rests on the two simulations.
 
 ## Modern servers (from 2026-12-22)
 

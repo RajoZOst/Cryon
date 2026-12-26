@@ -689,6 +689,81 @@ class TimerChecksTest {
         return checks.failures(CheckType.TIMER_B);
     }
 
+    /**
+     * A dead player's body sends 20 more flying packets, then none come until its new one after the {@code S07} (client
+     * reference M1). A hitch over the body's end gives the balance two ticks' worth, as the ticks that catch up send
+     * nothing any more, and the silence until the respawn gave as much again: a slow client (packet fuzzer, world
+     * changes, seed 9000175). A change of world is the same silence.
+     */
+    @Test
+    void theSilenceUntilARespawnIsNotASlowTimer() {
+        for (int ping : new int[]{10, 75, 200}) {
+            for (int hitch = 2; hitch <= 9; hitch++) {
+                for (int silent : new int[]{3, 6, 14, 60}) {
+                    assertEquals(0, respawn(ping, hitch, silent), ping + " ms, a hitch of " + hitch + " ticks, silent for "
+                            + silent);
+                }
+            }
+        }
+    }
+
+    /**
+     * TimerB failures of a 1.8.9 client on a steady line (as {@link #hitchAfterLoss}): the first tick of a hitch is the
+     * last of its old body, and {@code silent} ticks after the hitch it has a new one. The server writes the respawn
+     * right before the transaction that the client answers first with the new body, and the client always answers.
+     */
+    private static long respawn(int ping, int hitch, int silent) {
+        PlayerContext ctx = new PlayerContext(UUID.randomUUID(), "respawn");
+        TimerChecks checks = new TimerChecks(CheckConfig::defaults, v -> { });
+        ctx.addTickListener(checks);
+        long ms = 1_000_000L;
+        int hitchAt = 700; // the join's freeze allowance (30 s) has ended
+        int alive = hitchAt + hitch + silent;
+        for (int n = 0; n < alive + 100; n++) {
+            if (n == alive) {
+                ctx.serverRespawn(n * 50L * ms - 1);
+            }
+            ctx.serverTransaction(n * 50L * ms, 0, (short) (-1 - n), false);
+            int tick = n - ping / 50;
+            if (tick < 0 || tick >= hitchAt && tick < hitchAt + hitch) {
+                continue;
+            }
+            long at = (tick * 50L + ping) * ms;
+            for (int i = tick == hitchAt + hitch ? hitchAt : tick; i <= tick; i++) {
+                ctx.clientTransaction(at, 0, (short) (-1 - i), true);
+            }
+            if (tick <= hitchAt + hitch || tick >= alive) {
+                ctx.clientFlying(at + ms, false, 0, 0, 0, false, 0, 0, true);
+            }
+        }
+        return checks.failures(CheckType.TIMER_B);
+    }
+
+    /** Dying does not clear what a slow client lost: 10 % slower, it fails as often with a respawn every 3 s. */
+    @Test
+    void respawnsDoNotHideASlowTimer() {
+        long[] failed = new long[2];
+        for (int respawning = 0; respawning < 2; respawning++) {
+            PlayerContext ctx = new PlayerContext(UUID.randomUUID(), "respawn");
+            TimerChecks checks = new TimerChecks(CheckConfig::defaults, v -> { });
+            ctx.addTickListener(checks);
+            long ms = 1_000_000L;
+            for (int n = 1; n < 1800; n++) {
+                if (respawning == 1 && n % 61 == 0) {
+                    ctx.serverRespawn(n * 50L * ms - 1);
+                }
+                ctx.serverTransaction(n * 50L * ms, 0, (short) (-1 - n), false);
+                ctx.clientTransaction((n * 50L + 20) * ms, 0, (short) (-1 - n), true);
+                if (n % 10 != 0) {
+                    ctx.clientFlying((n * 50L + 21) * ms, false, 0, 0, 0, false, 0, 0, true);
+                }
+            }
+            failed[respawning] = checks.failures(CheckType.TIMER_B);
+        }
+        assertTrue(failed[0] > 100 && failed[1] > failed[0] * 0.95D, "failed " + failed[0] + ", respawning "
+                + failed[1]);
+    }
+
     /** Two minutes of a full downlink (a download), then it empties: the lag may be old, but it is still the line's. */
     @Test
     void aLongCongestionThatEndsIsNotASlowTimer() {

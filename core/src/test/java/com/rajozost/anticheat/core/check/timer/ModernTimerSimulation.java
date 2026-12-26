@@ -24,7 +24,7 @@ final class ModernTimerSimulation {
     private static final CheckConfig DEFAULTS = CheckConfig.defaults();
 
     /** What the player does for a while; each a stretch of 1 to 4 s picked at random from {@link Config#modes}. */
-    enum Mode { IDLE, WALK, SPRINT, SPRINT_JUMP, SNEAK, FALL, HOVER, SINK, TURN }
+    enum Mode { IDLE, WALK, SPRINT, SPRINT_JUMP, SNEAK, FALL, HOVER, SINK, TURN, JUMP, WALK_JUMP }
 
     static final class Config {
         int protocol = 340;
@@ -45,6 +45,8 @@ final class ModernTimerSimulation {
         double stallPerSecond;
         double stallMinMs = 100;
         double stallMaxMs = 1500;
+        /** Chance that a packet's segment is lost, either way: it and all behind it wait for the resend. */
+        double packetLoss;
         /**
          * Stalls of the server's path from ViaVersion per second, 200 to 1200 ms: with the filler on a proxy, whatever
          * it sent meanwhile arrives at once; {@code fillerLate}: only the filler's task stands still (a server's main
@@ -57,6 +59,8 @@ final class ModernTimerSimulation {
         /** Right clicks per second while not eating (each a use of its own rotation). */
         double usesPerSecond;
         Mode[] modes = {Mode.IDLE, Mode.WALK, Mode.SPRINT, Mode.SPRINT_JUMP, Mode.SNEAK, Mode.FALL, Mode.TURN};
+        /** Jumps every so many ticks and not before; 0: again as soon as it lands. */
+        int jumpEvery;
 
         // Cheats, from cheatFromMs on.
         double cheatFromMs = 10_000;
@@ -82,6 +86,8 @@ final class ModernTimerSimulation {
         long failedA;
         long failedB;
         long flags;
+        /** Flying packets that {@code mitigation.timer-drop} would have kept from the server. */
+        long dropped;
         /** Seconds from the cheat's start to the first confirmed violation, or -1. */
         double caughtAfter = -1;
         /** Ticks the client ran, and flying packets the server read beyond them (each one a server tick). */
@@ -131,6 +137,9 @@ final class ModernTimerSimulation {
     }
 
     private static final double GROUND_Y = 64.0D;
+    /** Exactly the client's: a tick of free flight proves itself by them ({@code TickGaps.exactFall}). */
+    private static final double JUMP = (double) 0.42F;
+    private static final double DRAG = (double) 0.98F;
 
     private final Config c;
     private final Random rnd;
@@ -159,11 +168,13 @@ final class ModernTimerSimulation {
     private boolean sprinting;
     private Mode mode = Mode.IDLE;
     private int modeTicks = 40;
+    private int jumpTick;
     private boolean movedThisTick;
 
     private ModernTimerSimulation(Config config, long seed) {
         this.c = config;
         this.rnd = new Random(seed);
+        this.jumpTick = config.jumpEvery > 0 ? rnd.nextInt(config.jumpEvery) : 0;
     }
 
     static Result run(Config config, long seed) {
@@ -191,6 +202,10 @@ final class ModernTimerSimulation {
         return c.pingMs / 2 + rnd.nextDouble() * c.jitterMs;
     }
 
+    private double lost() {
+        return c.packetLoss > 0 && rnd.nextDouble() < c.packetLoss ? 200 + c.pingMs + rnd.nextDouble() * 50 : 0;
+    }
+
     private double stalled(double at) {
         return held(stalls, at);
     }
@@ -209,7 +224,7 @@ final class ModernTimerSimulation {
         double delay = t == lastSent ? lastDelay : oneWay();
         lastSent = t;
         lastDelay = delay;
-        lastUp = Math.max(lastUp, stalled(t + delay));
+        lastUp = Math.max(lastUp, stalled(t + delay)) + lost();
         Ev e = new Ev(lastUp, kind);
         up.add(e);
         return e;
@@ -262,7 +277,7 @@ final class ModernTimerSimulation {
                 tx.id = --id == Short.MIN_VALUE ? id = -1 : id;
                 serverWrites.add(tx);
                 down.add(tx);
-                lastDown = Math.max(lastDown, at + oneWay());
+                lastDown = Math.max(lastDown, at + oneWay()) + lost();
                 arrivals.add(lastDown);
             }
             if (s > 3000 && rnd.nextDouble() < c.teleportPerSecond * 0.05D) {
@@ -396,18 +411,20 @@ final class ModernTimerSimulation {
                 ground = true;
             }
         } else {
-            boolean jump = mode == Mode.SPRINT_JUMP && ground;
+            boolean due = c.jumpEvery == 0 || jumpTick++ % c.jumpEvery == 0;
+            boolean jump = (mode == Mode.SPRINT_JUMP || mode == Mode.JUMP || mode == Mode.WALK_JUMP) && ground && due;
             boolean onGround = ground;
-            double input = mode == Mode.WALK || sprint ? 0.98D : mode == Mode.SNEAK ? 0.98D * 0.3D : 0.0D;
+            double input = mode == Mode.WALK || mode == Mode.WALK_JUMP || sprint ? 0.98D
+                    : mode == Mode.SNEAK ? 0.98D * 0.3D : 0.0D;
             vx = Math.abs(vx) < 0.003D ? 0.0D : vx;
             if (jump) {
-                vy = 0.42D;
-                vx += 0.2D;
+                vy = JUMP;
+                vx += sprint ? 0.2D : 0.0D;
             }
             vx += input * (sprint ? 1.3D : 1.0D) * (onGround ? 0.1D : 0.02D);
             x += vx;
             y += vy;
-            vy = (vy - 0.08D) * 0.98D;
+            vy = (vy - 0.08D) * DRAG;
             ground = y <= GROUND_Y && (vy <= 0 || onGround && !jump);
             if (ground) {
                 y = GROUND_Y;
@@ -533,6 +550,7 @@ final class ModernTimerSimulation {
             uses.flush(ctx.self(), ctx);
             if (e.kind == FLYING) {
                 ctx.clientFlying(now[0], e.pos, e.x, e.y, e.z, e.look, e.yaw, e.pitch, e.ground);
+                r.dropped += timer.takeExcessTick() ? 1 : 0;
             } else if (e.kind == CLIENT_TX) {
                 ctx.clientTransaction(now[0], 0, e.id, true);
             } else {
