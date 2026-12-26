@@ -231,7 +231,8 @@ class EspShieldTest {
     // ---- health and effects ----------------------------------------------------------------------------------------
 
     @Test
-    void aHealthThatChangesTellsNothing() {
+    void aHealthThatChangesTellsNothing() throws ReflectiveOperationException {
+        join(viewer, VIEWER);
         assertEquals("{0=0, 6=20.0, 7=0, 17=0.0}", spawned(spawn(0, (byte) 0, HEALTH, 13.5F, POTION_COLOR, 0x7FB8B8,
                 ABSORPTION, 4.0F)));
         // Each of these packets would say: now.
@@ -246,7 +247,8 @@ class EspShieldTest {
 
     /** The death itself is seen by everyone, and the health a dead player gets back. */
     @Test
-    void aDeathIsShown() {
+    void aDeathIsShown() throws ReflectiveOperationException {
+        join(viewer, VIEWER);
         spawn(HEALTH, 13.5F);
         assertEquals("{6=0.0}", entriesOf(OTHER, metadata(OTHER, HEALTH, 0.0F)));
         assertEquals("{6=20.0}", entriesOf(OTHER, metadata(OTHER, HEALTH, 7.0F)));
@@ -260,7 +262,8 @@ class EspShieldTest {
 
     /** Another listener has decoded the packet: its bytes are read, its wrapper is not. */
     @Test
-    void aPacketReadBeforeIsRewrittenToo() {
+    void aPacketReadBeforeIsRewrittenToo() throws ReflectiveOperationException {
+        join(viewer, VIEWER);
         spawn(HEALTH, 13.5F);
         readFirst = WrapperPlayServerEntityMetadata::new;
         assertNull(metadata(OTHER, HEALTH, 9.0F));
@@ -286,13 +289,14 @@ class EspShieldTest {
         for (int n = packet.readInt(); n > 0; n--) {
             left.add(string(packet));
             packet.skipBytes(8);
-            packet.skipBytes(33 * ByteBufHelper.readVarInt(packet));
+            packet.skipBytes((16 + 8 + 1) * ByteBufHelper.readVarInt(packet));
         }
         return left.toString();
     }
 
     @Test
-    void attributesThatNameAnEffectAreNotSent() {
+    void attributesThatNameAnEffectAreNotSent() throws ReflectiveOperationException {
+        join(viewer, VIEWER);
         spawn(HEALTH, 13.5F);
         assertNull(attributes(OTHER, "generic.maxHealth", "generic.movementSpeed"));
         assertNull(attributes(OTHER, "generic.movementSpeed"));
@@ -308,7 +312,8 @@ class EspShieldTest {
     // ---- equipment -------------------------------------------------------------------------------------------------
 
     @Test
-    void howManyAreLeftIsNotSent() {
+    void howManyAreLeftIsNotSent() throws ReflectiveOperationException {
+        join(viewer, VIEWER);
         spawn(HEALTH, 20.0F);
         ByteBuf packet = send(PacketType.Play.Server.ENTITY_EQUIPMENT, out -> {
             ByteBufHelper.writeVarInt(out, OTHER);
