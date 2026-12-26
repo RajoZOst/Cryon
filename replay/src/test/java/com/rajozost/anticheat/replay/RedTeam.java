@@ -2161,6 +2161,22 @@ final class RedTeam {
                     sim.rotations = BridgeSimulation.Rotations.KEEP;
                     sim.turnSpeed = x[0];
                 }));
+        list.add(scaffold("scaffold-backwards", "Scaffold med baglæns keep-rotationer: yaw bag kameraet, pitch mod"
+                        + " blokkens side, movefix på tasterne",
+                new Param[]{new Param("turnSpeed", 0, 360, true)}, new double[]{5}, (sim, x) -> {
+                    sim.rotations = BridgeSimulation.Rotations.BACKWARDS;
+                    sim.turnSpeed = x[0];
+                }));
+        // SafeWalk and a silent slot switch on the human's own backwards bridge, on a share of the edges or clicks.
+        list.add(bridgeShare("scaffold-safewalk", "SafeWalk: modulet holder spilleren ved kanten uden sneak",
+                "% af kanterne holdt af modulet", (sim, share) -> sim.safewalkShare = share));
+        list.add(bridgeShare("scaffold-slotswitch", "Skjult slot-skift til blokkene og tilbage i samme tick ved hver"
+                + " placering", "% af placeringerne med skjult slot-skift", (sim, share) -> sim.slotSpoofShare = share));
+        list.add(bridgeShare("scaffold-slotswitch-late", "Skjult slot-skift til blokkene, tilbage i starten af næste"
+                + " tick", "% af placeringerne med skjult slot-skift", (sim, share) -> {
+                    sim.slotSpoofShare = share;
+                    sim.slotSpoofLate = true;
+                }));
         // Eagle: the human's backwards bridge with the sneak pressed by the module exactly at the edge, on a share of
         // the edges (statistical only: a hand that sneaks late does the same now and then).
         Attack eagle = new Attack("scaffold-eagle", "Eagle: sneak trykket præcis ved kanten (baglæns bro)",
@@ -2201,6 +2217,21 @@ final class RedTeam {
 
     /** Ticks of one bridging run in the red team (2.5 minutes). */
     static final int BRIDGE_TICKS = 3_000;
+
+    /** The human's backwards bridge (ninja) with a module that acts on {@code share} of the edges or clicks. */
+    private static Attack bridgeShare(String id, String cheat, String unit,
+                                      java.util.function.ObjDoubleConsumer<BridgeSimulation> knob) {
+        Attack a = new Attack(id, cheat, unit, new Param[]{new Param("share", 0.0, 1.0, false)}, new double[]{0.0},
+                new double[]{0.01}, x -> x[0] * 100.0, BUILD_SCOPE, SEEDS, (x, seed, sink) -> {
+                    BridgeSimulation sim = new BridgeSimulation(seed, BRIDGE_TICKS, BridgeSimulation.Technique.NINJA,
+                            sink);
+                    knob.accept(sim, x[0]);
+                    sim.run();
+                    return null;
+                });
+        a.prediction = true;
+        return a;
+    }
 
     /**
      * A scaffold module on {@link BridgeSimulation} ({@code SCAFFOLD}): the vanilla setting (turn speed 0) is a human

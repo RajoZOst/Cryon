@@ -1,7 +1,7 @@
 # ScaffoldA-ScaffoldF, ScaffoldH, ScaffoldI
 
 Code: `core/.../check/scaffold/`: `ScaffoldChecks` gets the clicks and judges A, B and C, `LookBack` D and I,
-`AnchorRule` E, `ClickedBlocks` F and H. Uses the platform's `placeTarget` record (block position and cursor bytes of
+`BridgeTurns` D's second rule, `EdgeTie` A at an exact block edge, `AnchorRule` E, `ClickedBlocks` F and H. Uses the platform's `placeTarget` record (block position and cursor bytes of
 every `C08` with a face, added with FastPlace). New checks: alert and `violations.log` only, `ban-vl: 0`, nothing
 cancelled.
 
@@ -10,7 +10,7 @@ cancelled.
 | ScaffoldA | the eye is behind the clicked face (inner side of its plane through the hit point) | Scaffold/place modules that click faces they cannot see (e.g. the top of the block they stand on from below, sides from the wrong side) |
 | ScaffoldB | no ray along the tick's look passes through the hit point | Scaffold without rotations, rotations a tick late, "silent" place packets |
 | ScaffoldC | the hit point is farther from the eye than 4.5 (5.0 creative) | BlockReach, far place |
-| ScaffoldD | the look turned 20+ degrees in one tick into a look held 1-3 ticks around the click and as far back the next tick | Scaffold/Tower with silent rotations that face the block only for the click |
+| ScaffoldD | the look turned 20+ degrees in one tick into a look held 1-3 ticks around the click and as far back the next tick; second rule: 8 bridge blocks in a row placed from the ground without shift while walking straight off each edge, each hit only with the pitch of its click's own tick | Scaffold/Tower with silent rotations that face the block only for the click; keep rotations that walk backwards and turn onto each block as they click it |
 | ScaffoldE | the click hits the same point (to 0.002 block) as the last click although the last look, from the new eye, lands 3/16+ away, for the second time in a row | rotations computed to a fixed point of the block (face centre, corner, edge) |
 | ScaffoldF | the clicked block was air, water, lava or fire on the client's screen | AirPlace, LiquidPlace (bridging over water/lava), place packets built by hand with a wrong block |
 | ScaffoldH | the hit point is not on the face the click names (full cube: cursor byte 0 or 16 along its axis; slab-like boxes: their own face) | Scaffold modules that name a side face while the cursor sits on a face in view, packets built by hand |
@@ -85,6 +85,65 @@ close together confirm; one flick-clutch (look down, place, look up in one tick 
 (as if each tick had a click, 445,000 ticks): the pattern with 20+ degrees occurs only in cheat traces (Vape HitFlick,
 a killaura snap) and in `legit-hitflick-delta002` (a human doing deliberate flicks: 10 in 739 ticks, no block clicks).
 So a human who flick-places three blocks in a row can fail it: a known risk until bridging/clutch traces exist.
+
+### Second rule: a turn onto each bridge block in its click's tick (2026-12-24, #126)
+
+Code: `BridgeTurns` (own buffer, ScaffoldD's settings, its own step history and face geometry; `ScaffoldChecks` hands
+over each click after ScaffoldB and casts the rays); unit tests
+`BridgeTurnsTest`; simulated module `BridgeSimulation.Rotations.BACKWARDS`, legit hand without shift
+`BridgeSimulation.bareEdgeShare`.
+
+**Idea.** Keep rotations never turn back, so the first rule has nothing to see: the module looks behind the player
+the whole time, walks backwards without shift and turns its pitch onto each new block's outward face. Walking off an
+edge without shift leaves about 1.4 ticks (0.3 blocks at 0.216 per tick) before the player falls. From an eye past the
+edge, a look held still meets the face below it for at most 0.115 blocks of that walk (from 1.62 to 2.62 below the
+eye, at most 0.3 past the edge, for any pitch and yaw), and with each block the edge comes 0.08 blocks later in the
+stride (5 x 0.216 - 1), so a still look places at most two blocks in a row this way. To go on the look has to be on
+each face in the one tick it can be hit. The module turns there in that very tick; a hand cannot see where the edge
+falls in a tick.
+
+**Rule.** A bridge block is a click on a side face of the block the feet stand level with. It is judged when the click
+came from the ground, upright for certain (no sneak, no sneak change), ScaffoldB found a ray, the server did not set
+the look, no tick was skipped, and the last tick walked at least 0.2 blocks off the clicked face (walking: 0.216, the
+5th tick from a stand). It turned when the pitch changed in the click's tick and no ray with an earlier pitch (the last
+packet's and the last tick-ending one's, each moved `margin` degrees towards the click's), with any candidate yaw and
+from any of the click's eyes, meets the face (grown by the position slack). Every bridge block that is not judged, or
+judged without a turn, ends the run, as do 40 ticks without a bridge block and a teleport. From the 8th turned block
+in a row each one fails with weight 1.25 against ScaffoldD's threshold (2.5): the 9th confirms. A judged block without
+a turn takes the decay (0.25). Same mitigation as ScaffoldD.
+
+**Measured (2026-12-24, legit, simulator, 30 seeds of 5 minutes each, the rule's own counters).**
+
+| Bridge | Blocks placed | Falls | Judged blocks | Turned | Longest run | ScaffoldD failures |
+|---|---|---|---|---|---|---|
+| Ninja, speed, telly, tower hands | 63,334 | 2,918 | 0 (shift, or in the air) | - | 0 | 0 |
+| The ninja hand without shift at every edge | 674 | 6,587 | 122 | 33 | 2 | 0 |
+| The same at half the edges | 1,463 | 5,562 | 137 | 22 | 2 | 0 |
+
+A hand's pitch trembles, so a block it does place has often just come under the crosshair (33 of 122), but a still
+look reaches two in a row at most, and the hand falls on the third. Legit sweeps with the rule, 60 seeds of 5 minutes
+each (`BridgeSimulationTest`'s check over 480 runs): ninja, speed, telly, tower, and the ninja and speed hands without
+shift at every and at half of the edges: 0 flags in the building scope. The corpus (242 traces) and the fuzzer (22
+tests): 0. The keep-rotation module is caught (`sim-scaffold-backwards`, `BridgeSimulationTest`, the red team's
+`scaffold-backwards`); its measurements by setting are in Cryon-data. The rule requires more testing with real
+bridging traces (none exist yet, see "Traces needed").
+
+**Cost.** Only bridge blocks the gate lets through cast rays: at most 6 rotations by 3 trig variants against a thin box
+(the face), no allocation unless a failure is reported. Every tick: the last position and step (5 assignments).
+`ScaffoldChecks` per client tick, main and this change (best of 300 replays of a 5-minute bridge trace, a replay
+without checks subtracted, sandbox JDK 21; differences under about 40 ns are noise): legit ninja 226 / 258-282 ns,
+telly 305 / 265-271 ns, the ninja hand without shift 85 / 101-106 ns; the keep-rotation module 352 / 748-784 ns (its
+failure reports). Allocated: 0 bytes on the three legit traces, about 2 KB per reported failure.
+
+**Fixed 2026-12-24 (ScaffoldA, a click exactly on a block's edge).** The legit hand without shift is teleported back
+onto the bridge after each fall, to a block's centre with a yaw rounded to whole degrees. With a yaw of 45 degrees the
+ray meets a block exactly at its corner, on two of its planes at once, and `Block.collisionRayTrace` names the first
+of west, east, down, up, north, south, which may be the face whose plane the eye is behind: 2 false ScaffoldA flags
+in 12 runs. ScaffoldA now passes a click whose candidate ray passes through the edge of the named face with a later
+face of that order the eye is in front of (within double rounding, 1e-4, plus the position's own slack, not the 0.01
+of ScaffoldB). A face that comes earlier than the one the eye sees still fails, since the tie would have named the
+earlier one. Code: `EdgeTie`; the face and edge boxes of both come from `FaceClick.planes`. The simulator's pick broke
+such ties in another order (now vanilla's).
 
 **Fixed 2026-12-21 (ScaffoldB, legit tunnel-mining trace).** With the head inside the clicked block (suffocating in a
 tunnel wall) the pick starts inside the block and leaves through the clicked face; with the position up to 0.03 old
@@ -232,7 +291,8 @@ turns about 180 degrees in yaw and 50 in pitch. A 180-degree turn key (yaw only)
   tower; 123,885 clicks): 0 ScaffoldI failures.
 - Bridging simulator, modules (3 seeds each): snap 4,502 flags, smooth turns at 100 deg/tick
   1,295, telly from the 1st or 3rd air tick 1,509 / 846, keep-Y 2,607, GCD fix 1,283, with the human steering the
-  camera on 5 % / 20 % of the ticks 1,029 / 451. Keep rotation (never back) is not seen (ScaffoldD catches some of it).
+  camera on 5 % / 20 % of the ticks 1,029 / 451. Keep rotation (never back) is not seen (ScaffoldD catches some of it,
+  and its second rule the backwards bridge since 2026-12-24).
 - Red team (`docs/REDTEAM.md`): the silent, telly, keep-Y and GCD-fix holes went from 95-154 placements per minute
   (2-tick turns ScaffoldD cannot see) to 0.
 - Simulator baseline: 8 new bridging scenarios (`sim-legit-bridge-*`, `sim-scaffold-*`, `sim-tower-motion`); every
@@ -253,6 +313,14 @@ telly bridge 110-160 ns with ScaffoldI, 50-80 ns without; a module's trace (a fa
 sends and mouse steps, a 25-100 ms line with jitter (details in `docs/REDTEAM.md`). `BridgeSimulationTest` asserts
 that every legit technique fails nothing in the building scope on 6 seeds each, PredictionA included (the replay
 world knows the player's own placements as `BlockSync` does).
+
+New knobs (2026-12-24, all off by default, the old rows unchanged): `safewalkShare` (SafeWalk holds the player at the
+edge instead of shift: PredictionA, the edge stop without the sneak's slow input), `bareEdgeShare` (a legit hand that
+tries the edge without shift and falls when its click misses), `slotSpoofShare`/`slotSpoofLate` (a silent switch to
+the blocks' slot for each click, back in the same tick or the next: PacketOrderC), and `Rotations.BACKWARDS` (keep
+rotations walking backwards without shift, the pitch onto each block's face as it clicks: ScaffoldD's second rule).
+The pick breaks a tie at a block's edge in `Block.collisionRayTrace`'s order. `BridgeSimulationTest` adds the hand
+without shift (at every edge and at half of them, 6 seeds each) to the legit sweep, and asserts each module's check.
 
 Legit sweeps, 60 seeds of 5 minutes per technique, after the ScaffoldE/ScaffoldG change from #146 (see their
 sections): 0 flags in the building scope on ninja, speed, telly and tower bridging (ScaffoldI 0 of 123,885 clicks,

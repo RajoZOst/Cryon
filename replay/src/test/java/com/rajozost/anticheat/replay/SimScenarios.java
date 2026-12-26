@@ -900,6 +900,9 @@ final class SimScenarios {
                 + " the outward face", 2, BridgeSimulation.Technique.TELLY, sim -> { }));
         s.add(bridge("sim-legit-tower", "legit", "-", "-", "jumping and placing under the feet", 1,
                 BridgeSimulation.Technique.TOWER, sim -> { }));
+        s.add(bridge("sim-legit-bridge-noshift", "legit", "-", "-", "the ninja hand without shift at every edge: falls"
+                + " whenever its click misses, teleported back", 9, BridgeSimulation.Technique.NINJA,
+                sim -> sim.bareEdgeShare = 1.0D));
         s.add(bridge("sim-scaffold-snap", "cheat", "ScaffoldD,ScaffoldI", "-", "silent rotations snapped to the block"
                 + " and back", 3, BridgeSimulation.Technique.SCAFFOLD, sim -> { }));
         s.add(bridge("sim-scaffold-silent-100", "cheat", "ScaffoldI", "-", "silent rotations at 100 deg per tick, random"
@@ -914,6 +917,21 @@ final class SimScenarios {
                     sim.turnSpeed = 90;
                     sim.tellyTicks = 3;
                     sim.aim = BridgeSimulation.Aim.RANDOM;
+                }));
+        s.add(bridge("sim-scaffold-backwards", "cheat", "ScaffoldD", "-", "keep rotations walking backwards without"
+                + " shift: the pitch onto each face in its click's tick, random point, 45 deg per tick", 10,
+                BridgeSimulation.Technique.SCAFFOLD, sim -> {
+                    sim.rotations = BridgeSimulation.Rotations.BACKWARDS;
+                    sim.turnSpeed = 45;
+                    sim.aim = BridgeSimulation.Aim.RANDOM;
+                }));
+        s.add(bridge("sim-bridge-slotswitch", "cheat", "PacketOrderC", "-", "the hand's ninja bridge, the blocks' slot"
+                + " switched in for every click and back in the same tick", 7, BridgeSimulation.Technique.NINJA,
+                sim -> sim.slotSpoofShare = 1.0D));
+        s.add(bridge("sim-bridge-slotswitch-late", "cheat", "PacketOrderC", "-", "the same, the slot back at the start"
+                + " of the next tick", 8, BridgeSimulation.Technique.NINJA, sim -> {
+                    sim.slotSpoofShare = 1.0D;
+                    sim.slotSpoofLate = true;
                 }));
         // Player automation (AutomationSimulation): items, inventory, fishing, the death screen and a horse, by hand and
         // with the modules public cheat clients ship (docs/research/cheat-modules.md).

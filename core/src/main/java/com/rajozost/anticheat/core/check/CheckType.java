@@ -416,6 +416,10 @@ public enum CheckType {
      * A block click inside a look held 1-3 ticks that the player turned into and straight back out of (silent).
      *
      * <p>ScaffoldD: +1 per snapped click, decay per click with a calm look; margin = degrees added to the snap.
+     *
+     * <p>Second rule (own buffer, these settings): 8+ bridge blocks in a row placed from the ground without shift while
+     * walking straight off each edge, each hit only with the pitch of its click's own tick: each fails 1.25 from the
+     * 8th, decay per judged block without the turn; margin = degrees the earlier pitch is moved towards the click's.
      */
     SCAFFOLD_D("Scaffold", "D", "turned to the block only for the click and straight back",
             "Turned towards the block only for the click and straight back (silent rotations).",

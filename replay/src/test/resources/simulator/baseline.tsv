@@ -364,9 +364,13 @@ sim-legit-bridge-ninja	legit	-
 sim-legit-bridge-speed	legit	-
 sim-legit-bridge-telly	legit	-
 sim-legit-tower	legit	-
-sim-scaffold-snap	cheat	ScaffoldD=1544 ScaffoldE=10 ScaffoldI=1585
-sim-scaffold-silent-100	cheat	ScaffoldI=526
+sim-legit-bridge-noshift	legit	-
+sim-scaffold-snap	cheat	ScaffoldD=3048 ScaffoldE=10 ScaffoldI=1585
+sim-scaffold-silent-100	cheat	ScaffoldD=47 ScaffoldI=526
 sim-scaffold-telly-90	cheat	ScaffoldI=291
+sim-scaffold-backwards	cheat	ScaffoldD=1237
+sim-bridge-slotswitch	cheat	PacketOrderC=466
+sim-bridge-slotswitch-late	cheat	PacketOrderC=418
 sim-legit-pots	legit	-
 sim-legit-pots-150ms	legit	-
 sim-autopot	cheat	AutoPotB=70 AutoPotC=4 BadPacketsK=68 PacketOrderC=70
@@ -529,9 +533,9 @@ sim-pingspoof-150-join-ping	cheat	HitboxA=160 HitboxB=32 PingSpoofF=5
 sim-legit-duel	legit	-
 sim-knockback-timer-0.73	cheat	KnockbackDelayD=180
 sim-knockback-timer-0.8	cheat	KnockbackDelayD=144
-sim-scaffold-expand-3	cheat	ScaffoldA=2010 ScaffoldD=9 ScaffoldE=21 ScaffoldI=169
-sim-scaffold-expand-6	cheat	FastPlaceA=218 ScaffoldA=2375 ScaffoldC=1622 ScaffoldD=6 ScaffoldE=393 ScaffoldI=132
-sim-scaffold-expand-6-keepy	cheat	FastPlaceA=8 ScaffoldA=2159 ScaffoldB=5 ScaffoldC=2137 ScaffoldE=1286 ScaffoldI=4
+sim-scaffold-expand-3	cheat	ScaffoldA=2010 ScaffoldD=170 ScaffoldE=21 ScaffoldI=169
+sim-scaffold-expand-6	cheat	FastPlaceA=218 ScaffoldA=2375 ScaffoldC=1622 ScaffoldD=349 ScaffoldE=393 ScaffoldI=132
+sim-scaffold-expand-6-keepy	cheat	FastPlaceA=8 ScaffoldA=2156 ScaffoldB=5 ScaffoldC=2137 ScaffoldE=1286 ScaffoldI=4
 sim-scaffold-airplace	cheat	ScaffoldD=1512 ScaffoldF=1716 ScaffoldI=420
 sim-scaffold-airplace-expand	cheat	ScaffoldB=144 ScaffoldF=2084 ScaffoldI=136
 sim-fastplace-delay-3	cheat	FastPlaceC=1978

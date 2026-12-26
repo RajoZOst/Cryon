@@ -1,5 +1,6 @@
 package com.rajozost.anticheat.core.check.scaffold;
 
+import com.rajozost.anticheat.geometry.Aabb;
 import com.rajozost.anticheat.geometry.LookVector;
 import com.rajozost.anticheat.geometry.Vec3;
 
@@ -33,6 +34,44 @@ final class FaceClick {
 
     static String name(int face) {
         return NAMES[face];
+    }
+
+    /**
+     * {@code box}: the cube at {@code x, y, z} flattened onto the plane of face {@code f}, and of face {@code g} too
+     * unless it is -1 (the edge where they meet), grown by {@code grow}.
+     */
+    static void planes(Aabb box, int x, int y, int z, int f, int g, double grow) {
+        double minX = x;
+        double maxX = x + 1.0D;
+        double minY = y;
+        double maxY = y + 1.0D;
+        double minZ = z;
+        double maxZ = z + 1.0D;
+        for (int k = 0; k < 2; k++) {
+            switch (k == 0 ? f : g) {
+                case -1:
+                    break;
+                case 0:
+                    maxY = minY;
+                    break;
+                case 1:
+                    minY = maxY;
+                    break;
+                case 2:
+                    maxZ = minZ;
+                    break;
+                case 3:
+                    minZ = maxZ;
+                    break;
+                case 4:
+                    maxX = minX;
+                    break;
+                default:
+                    minX = maxX;
+                    break;
+            }
+        }
+        box.set(minX - grow, minY - grow, minZ - grow, maxX + grow, maxY + grow, maxZ + grow);
     }
 
     int axis() {

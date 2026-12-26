@@ -109,7 +109,7 @@ change, the mouse in whole counts of the seed's sensitivity (0.2-1.0) with the s
 (backwards, sneaking), speed (backwards, a short sneak at the edge), telly (sprint-jump, turn back in the air, click
 the outward face, turn forward before landing) and tower. A void fall is caught by a server teleport onto the
 bridge. The module (`Technique.SCAFFOLD`) walks forward with the camera ahead and turns at most `turnSpeed` degrees
-per tick to the face behind and back (`SNAP` at 360, `SMOOTH`, `KEEP` never back), with keep-Y, telly (turns from
+per tick to the face behind and back (`SNAP` at 360, `SMOOTH`, `KEEP` never back, `BACKWARDS` see below), with keep-Y, telly (turns from
 the n-th air tick), movefix (keys for the turned look), GCD fix, keep sprint, a human steering the camera, and the
 aim point (centre, nearest, random). Scope `BUILD_SCOPE`: Scaffold, Tower, FastPlace, PacketOrder and PredictionA
 with Sprint, GroundSpoof, Timer, NoSlow and Jump. The replay world knows the player's own placements as
@@ -119,6 +119,16 @@ telly failed PredictionA on every fast flick.
 
 The advantage is measured: blocks the module placed per minute (the fewest of the seeds), since a module that turns
 too slowly places nothing. The vanilla setting is the ninja human.
+
+Added 2026-12-24 (#126), all off by default: `scaffold-backwards` (`Rotations.BACKWARDS`: keep rotations that look
+behind the player and walk backwards without shift, the yaw straight back, the pitch onto one point of each new
+block's outward face, at most `turnSpeed` degrees per tick, movefix, the hand keeping the camera on the bridge's line),
+and three attacks on the ninja human whose parameter is the share of the edges or clicks the module takes:
+`scaffold-safewalk` (SafeWalk holds the player at the edge instead of shift), `scaffold-slotswitch` and
+`scaffold-slotswitch-late` (a silent switch to the blocks' slot for each click, back in the same tick or at the start
+of the next). The legit side gained a hand that tries the edge without shift (`bareEdgeShare`) and falls whenever its
+click misses, for the false-flag sweeps. A new attack needs its row in the private baseline
+(`-Dredteam.update=true` on Cryon-data).
 
 ## False flags under server lag
 

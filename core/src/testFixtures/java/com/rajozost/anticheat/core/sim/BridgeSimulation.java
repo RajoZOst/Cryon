@@ -56,7 +56,15 @@ public final class BridgeSimulation {
         /** At most {@link #turnSpeed} degrees per tick to the aim and back to the camera. */
         SMOOTH,
         /** At most {@link #turnSpeed} degrees per tick to the aim, and stays there. */
-        KEEP
+        KEEP,
+        /**
+         * Keep rotations as bridging modules aim them ("backwards"): the yaw straight behind the camera and the pitch
+         * whose ray meets the outward face of the bridge's last block at one point per block, turned to at most
+         * {@link #turnSpeed} degrees per tick and kept between the blocks; the keys follow the camera (movefix) and the
+         * hand keeps the camera on the bridge's line. A walking bridge: {@link #keepY}, telly, expand and AirPlace do
+         * not apply.
+         */
+        BACKWARDS
     }
 
     /** Where on the supporting face the module aims. */
@@ -140,6 +148,33 @@ public final class BridgeSimulation {
      */
     public boolean scans;
     private static final int SCAN_AHEAD = 24;
+
+    /**
+     * SafeWalk (NINJA/SPEED) on this share of the edges (drawn again at each placement): the hand does not sneak there;
+     * the module holds the player at the edge as sneaking would ({@code moveEntity}'s edge stop), without the sneak's
+     * slower input and without a sneak action.
+     */
+    public double safewalkShare;
+    /**
+     * A legit hand that tries the bridge without shift on this share of the edges (NINJA/SPEED, drawn again at each
+     * placement): no sneak and nothing that holds it at the edge, so it falls whenever its click misses.
+     */
+    public double bareEdgeShare;
+    /**
+     * Silent slot switch on this share of the placing clicks (any technique): the blocks' slot before the click and the
+     * hand's slot back after it, in the same tick, or with {@link #slotSpoofLate} at the start of the next tick.
+     */
+    public double slotSpoofShare;
+    public boolean slotSpoofLate;
+    /** The hotbar slot the hand holds while {@link #slotSpoofShare} switches to the blocks for a click. */
+    private static final int WEAPON_SLOT = 0;
+    private static final int BLOCK_SLOT = 1;
+    private boolean slotBack;
+    private boolean safeEdge;
+    private boolean bareEdge;
+    /** {@link Rotations#BACKWARDS}: the support the aim point was drawn for, and the point's height on its face. */
+    private long keepKey = Long.MIN_VALUE;
+    private double keepY0;
 
     /** Research: one line per tick (null: none). */
     public java.io.PrintStream debug;
@@ -441,7 +476,8 @@ public final class BridgeSimulation {
 
     /**
      * {@code Entity.rayTrace(4.5, 1.0F)}: the first full block along the ray, its entered face and hit point, with
-     * {@code Block.collisionRayTrace}'s arithmetic ({@code Vec3.getIntermediateWith*Value}, the nearest of the six).
+     * {@code Block.collisionRayTrace}'s arithmetic ({@code Vec3.getIntermediateWith*Value}, the nearest of the six; on a
+     * tie the first in its order west, east, down, up, north, south, as at an exact corner).
      */
     private boolean pick(double ex, double ey, double ez, float yaw, float pitch) {
         LookVector.variant(formula, 0, yaw, pitch, look);
@@ -462,7 +498,8 @@ public final class BridgeSimulation {
                     double dx = tx - x - sx;
                     double dy = ty - y - sy;
                     double dz = tz - z - sz;
-                    for (int face = 0; face < 6; face++) {
+                    for (int f = 0; f < 6; f++) {
+                        int face = PICK_ORDER[f];
                         int axis = face >> 1; // 0 y, 1 z, 2 x
                         double plane = (face & 1) == 0 ? 0.0D : 1.0D;
                         double d = axis == 0 ? dy : axis == 1 ? dz : dx;
@@ -501,6 +538,9 @@ public final class BridgeSimulation {
         }
         return pickHit;
     }
+
+    /** {@code Block.collisionRayTrace}'s order of the faces (minX, maxX, minY, maxY, minZ, maxZ). */
+    private static final int[] PICK_ORDER = {4, 5, 0, 1, 2, 3};
 
     private static int faceDx(int face) {
         return face == 4 ? -1 : face == 5 ? 1 : 0;
@@ -589,6 +629,8 @@ public final class BridgeSimulation {
         int sinceStepPlace = -1;
         int pressIn = -1;
         boolean eagleEdge = eagleShare > 0.0D && mr.nextDouble() < eagleShare;
+        safeEdge = safewalkShare > 0.0D && mr.nextDouble() < safewalkShare;
+        bareEdge = bareEdgeShare > 0.0D && mr.nextDouble() < bareEdgeShare;
         // Backward bridging: a hand stuck at the edge with no face in the crosshair looks steeper until it has one.
         double pitchAdj = 0.0D;
         int stuck = 0;
@@ -653,6 +695,11 @@ public final class BridgeSimulation {
             if (rightClickDelay > 0) {
                 rightClickDelay--;
             }
+            if (slotBack) {
+                // PlayerControllerMP.updateController at the tick's start (syncCurrentPlayItem).
+                slotBack = false;
+                sink.clientHeldItemChange(at, WEAPON_SLOT);
+            }
             float prevSentYaw = sentYaw;
             double edge = (p.x - (lastX + 0.5D)) * DX[dir] + (p.z - (lastZ + 0.5D)) * DZ[dir] - 0.5D;
             boolean underAir = !solid(fl(p.x), fl(p.y - 1.0D), fl(p.z));
@@ -667,7 +714,7 @@ public final class BridgeSimulation {
                 case NINJA:
                 case SPEED: {
                     double wantYaw = lineYaw(p) + 180.0D + stance;
-                    stuck = lastValid ? 0 : sneak && edge > 0.1D ? stuck + 1 : stuck;
+                    stuck = lastValid ? 0 : (sneak || safeEdge) && edge > 0.1D ? stuck + 1 : stuck;
                     if (stuck > 3) {
                         // The top face in the crosshair: look steeper; nothing (the ray passes under): flatter.
                         pitchAdj = pickHit && pickFace == 1 ? Math.min(pitchAdj + 0.4D, 6.0D)
@@ -692,6 +739,11 @@ public final class BridgeSimulation {
                         sinceStepPlace = -1;
                         unsneakAfter = speed ? r.nextInt(2) : 1 + r.nextInt(5);
                         sneakAt = speed ? -0.15D + r.nextDouble() * 0.1D : -0.35D + r.nextDouble() * 0.3D;
+                    }
+                    if (safeEdge || bareEdge) {
+                        // The module stops at this edge, or the hand tries it without: no shift key for it.
+                        sneak = false;
+                        sinceStepPlace = -1;
                     }
                     held = holdButton || clickDelay < 4;
                     break;
@@ -758,13 +810,16 @@ public final class BridgeSimulation {
                     break;
                 }
                 default: {
-                    // SCAFFOLD: the camera ahead, steered now and then.
-                    if (steer > 0.0D && r.nextDouble() < steer) {
+                    // SCAFFOLD: the camera ahead, steered now and then; under backwards rotations the hand keeps the
+                    // camera on the bridge's line (no turned look ever brings the player back to it).
+                    if (rotations == Rotations.BACKWARDS) {
+                        hand(lineYaw(p), 25.0D + r.nextGaussian() * 0.3D, 0.25D, 0.15D);
+                    } else if (steer > 0.0D && r.nextDouble() < steer) {
                         mouseCounts(r.nextInt(7) - 3, r.nextInt(5) - 2);
                     }
                     forward = 1;
                     wantSprint = sprint > 0;
-                    jump = (keepY || tellyTicks > 0) && p.onGround;
+                    jump = (keepY || tellyTicks > 0) && p.onGround && rotations != Rotations.BACKWARDS;
                     break;
                 }
             }
@@ -787,6 +842,20 @@ public final class BridgeSimulation {
                     tx = fl(p.x) + DX[dir] * k;
                     tz = fl(p.z) + DZ[dir] * k;
                     need = !solid(tx, ty, tz) && clear(p, tx, ty, tz);
+                }
+                boolean keepAim = rotations == Rotations.BACKWARDS;
+                if (keepAim) {
+                    // Keep rotations: the look stays on the outward face of the bridge's last block, the next block's
+                    // support, from before the edge (it is placed as soon as the ray finds that face).
+                    int nx = lastX + DX[dir];
+                    int nz = lastZ + DZ[dir];
+                    need = false;
+                    if (!solid(nx, LEVEL, nz) && clear(p, nx, LEVEL, nz)) {
+                        supX = lastX;
+                        supY = LEVEL;
+                        supZ = lastZ;
+                        supFace = OUTWARD_FACE[dir];
+                    }
                 }
                 if (need && airPlace) {
                     supX = tx;
@@ -820,9 +889,24 @@ public final class BridgeSimulation {
                     aimYaw = srvYaw + (float) wrap(yaw - srvYaw);
                     aimPitch = Math.max(-90.0F, Math.min(90.0F, pitch));
                 }
+                if (keepAim) {
+                    // "Backwards" rotations: the yaw straight behind the camera, the pitch the one whose ray meets the
+                    // support's outward face at the aim point's height (one point per block), from beyond its plane.
+                    if (keepKey != key(lastX, LEVEL, lastZ)) {
+                        keepKey = key(lastX, LEVEL, lastZ);
+                        keepY0 = aimPoint(p.x, eyeY, p.z, lastX, LEVEL, lastZ, OUTWARD_FACE[dir])[1];
+                    }
+                    aimYaw = srvYaw + (float) wrap(camYaw + 180.0F - srvYaw);
+                    double plane = DX[dir] != 0 ? lastX + (DX[dir] > 0 ? 1 : 0) : lastZ + (DZ[dir] > 0 ? 1 : 0);
+                    double beyond = ((DX[dir] != 0 ? p.x : p.z) - plane) * (DX[dir] != 0 ? DX[dir] : DZ[dir]);
+                    // Until its plane is behind the eye no ray meets the face: the pitch of the last block is held.
+                    aimPitch = beyond > 0.01D ? (float) Math.toDegrees(Math.atan2(eyeY - keepY0, beyond))
+                            : override ? srvPitch : 82.0F;
+                }
                 float goalYaw;
                 float goalPitch;
-                boolean toAim = supFace >= 0 && allowed || keepLeft > 0 || rotations == Rotations.KEEP && override;
+                boolean toAim = supFace >= 0 && allowed || keepLeft > 0
+                        || (rotations == Rotations.KEEP || rotations == Rotations.BACKWARDS) && override;
                 if (toAim) {
                     goalYaw = supFace >= 0 && allowed ? aimYaw : srvYaw;
                     goalPitch = supFace >= 0 && allowed ? aimPitch : srvPitch;
@@ -930,6 +1014,8 @@ public final class BridgeSimulation {
                     pressIn = -1;
                     sinceStepPlace = 0;
                     eagleEdge = eagleShare > 0.0D && mr.nextDouble() < eagleShare;
+                    safeEdge = safewalkShare > 0.0D && mr.nextDouble() < safewalkShare;
+                    bareEdge = bareEdgeShare > 0.0D && mr.nextDouble() < bareEdgeShare;
                     if (technique == Technique.TOWER
                             && (towerMotion || towerMotionChance > 0.0D && mr.nextDouble() < towerMotionChance)) {
                         // Motion tower: up again at once from the block just placed.
@@ -984,12 +1070,18 @@ public final class BridgeSimulation {
             p.yaw = moveYaw;
             p.airSprinting = p.sprinting;
             p.sprinting = sprintNow;
-            p.sneaking = sneak;
+            // SafeWalk: moveEntity's edge stop on the ground (isSneaking() for the move only). The input keeps its
+            // full length: the sneak's x0.3 is undone through the speed (exact for one key, the bridge's input).
+            boolean safe = safeEdge && !sneak && p.onGround && (keyForward == 0 || keyStrafe == 0);
+            p.sneaking = sneak || safe;
             if (sprintNow != p.airSprinting) {
                 modSprint = sprintNow;
             }
             p.moveSpeed = modSprint ? (float) (0.10000000149011612D * (1.0D + 0.30000001192092896D))
                     : (float) 0.10000000149011612D;
+            if (safe) {
+                p.moveSpeed = p.moveSpeed / 0.3F;
+            }
             double bx = p.x;
             double by = p.y;
             double bz = p.z;
@@ -1092,10 +1184,19 @@ public final class BridgeSimulation {
             int nx = pickX + faceDx(side);
             int ny = pickY + faceDy(side);
             int nz = pickZ + faceDz(side);
+            boolean spoof = slotSpoofShare > 0.0D && mr.nextDouble() < slotSpoofShare;
+            if (spoof) {
+                sink.clientHeldItemChange(at, BLOCK_SLOT);
+            }
             sink.clientBlockPlace(at, pickFace);
             sink.placeTarget(at, pickX, pickY, pickZ, (int) ((float) (hitX - pickX) * 16.0F) & 0xFF,
                     (int) ((float) (hitY - pickY) * 16.0F) & 0xFF, (int) ((float) (hitZ - pickZ) * 16.0F) & 0xFF);
             sink.clientSwing(at);
+            if (spoof && !slotSpoofLate) {
+                sink.clientHeldItemChange(at, WEAPON_SLOT);
+            } else if (spoof) {
+                slotBack = true;
+            }
             set(nx, ny, nz, WOOL);
             long k = key(nx, ny, nz);
             written.put(k, 1, 0);

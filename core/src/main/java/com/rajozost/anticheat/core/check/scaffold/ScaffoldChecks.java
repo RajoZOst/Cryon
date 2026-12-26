@@ -20,20 +20,24 @@ import java.util.function.Supplier;
 
 /**
  * Block clicks ({@code C08} with a face) whose target the client could not have picked: ScaffoldA, B and C here, D and I
- * in {@link LookBack}, E in {@link AnchorRule}, F and H in {@link ClickedBlocks}. See {@code docs/checks/scaffold.md}.
+ * in {@link LookBack} (D's second rule in {@link BridgeTurns}), E in {@link AnchorRule}, F and H in {@link ClickedBlocks}.
+ * See {@code docs/checks/scaffold.md}.
  */
 public final class ScaffoldChecks extends ClickFamily
         implements PlayerContext.PlaceListener, PlayerContext.TickListener {
 
     private static final CheckType[] TYPES = {CheckType.SCAFFOLD_A, CheckType.SCAFFOLD_B, CheckType.SCAFFOLD_C,
             CheckType.SCAFFOLD_D, CheckType.SCAFFOLD_E, CheckType.SCAFFOLD_F,
-            CheckType.SCAFFOLD_H, CheckType.SCAFFOLD_I};
+            CheckType.SCAFFOLD_H, CheckType.SCAFFOLD_I, CheckType.SCAFFOLD_D};
     /** ScaffoldA, B and C: this many blocks off count a failure twice. */
     private static final double[] FULL_WEIGHT_AT = {0.5D, 0.5D, 1.0D};
 
     private final LookBack looks = new LookBack(sub(CheckType.SCAFFOLD_D), sub(CheckType.SCAFFOLD_I));
     private final AnchorRule anchor = new AnchorRule(sub(CheckType.SCAFFOLD_E));
     private final ClickedBlocks blocks = new ClickedBlocks(sub(CheckType.SCAFFOLD_F), sub(CheckType.SCAFFOLD_H));
+    /** ScaffoldD's second rule, with its own buffer (the last of {@link #TYPES}). */
+    private final BridgeTurns turns = new BridgeTurns(checks[TYPES.length - 1]);
+    private final EdgeTie edgeTie = new EdgeTie();
     private final FaceClick click = new FaceClick();
     private final Aabb cube = new Aabb();
     private final Aabb grown = new Aabb();
@@ -77,6 +81,7 @@ public final class ScaffoldChecks extends ClickFamily
         cursorX[i] = cx;
         cursorY[i] = cy;
         cursorZ[i] = cz;
+        turns.arrived(i, self, eyeX[i], eyeZ[i], eyeCount[i]);
         double lying = lowers[i] ? pick.lowerEye(SwimPose.LYING) : Double.NaN;
         if (pick.insideHits() && eyeInBlock(i, slack[i], lying < lowestEye(i) ? lying : lowestEye(i))) {
             // 1.14+: a pick that starts inside the block hits it there (VoxelShape.clip, "inside"), off every face.
@@ -101,9 +106,11 @@ public final class ScaffoldChecks extends ClickFamily
         boolean blind = player.rotationForcedThisTick() || player.camera().cameraAwayThisTick()
                 || player.selfPossiblyRiding();
         looks.tick(player, maxTicks, blind);
+        turns.tick(player.self(), blind || gap > 0);
         if (blind) {
             // Teleport, respawn, world change, camera or vehicle: E never chains a click across it, clicked or not.
             anchor.reset();
+            turns.reset();
         }
         if (poseClicks != null) {
             judgeAnswered(player);
@@ -127,7 +134,7 @@ public final class ScaffoldChecks extends ClickFamily
         for (int i = 0; i < n; i++) {
             judged++;
             setCube(i);
-            judgeFace(player, i, c.get(CheckType.SCAFFOLD_A));
+            judgeFace(player, i, c.get(CheckType.SCAFFOLD_A), curYaw, curPitch, pickGap > 0);
             boolean looked = rotationKnown
                     && judgeRay(player, i, curYaw, curPitch, pickGap > 0, c.get(CheckType.SCAFFOLD_B));
             judgeReach(player, i, c.get(CheckType.SCAFFOLD_C));
@@ -136,6 +143,8 @@ public final class ScaffoldChecks extends ClickFamily
             } else {
                 anchor.reset();
             }
+            turns.judge(player, this, i, maxTicks, faces[i], blockX[i], blockY[i], blockZ[i], slack[i], curYaw, curPitch,
+                    looked && gap == 0 && pickGap == 0);
         }
         if (skipping) {
             if (pickedIdle) {
@@ -209,7 +218,8 @@ public final class ScaffoldChecks extends ClickFamily
     }
 
     /** ScaffoldA: how far the eye is behind the clicked face's plane, or 0. */
-    private void judgeFace(PlayerContext player, int i, CheckSettings s) {
+    private void judgeFace(PlayerContext player, int i, CheckSettings s, float curYaw, float curPitch,
+                           boolean idlePossible) {
         double high = eyeBaseY[i] + highestEye(i);
         double sl = slack[i] + s.margin;
         if (eyeInBlock(i, sl, lowestEye(i))) {
@@ -249,6 +259,13 @@ public final class ScaffoldChecks extends ClickFamily
                 ask(player, i, 0, p, behind);
                 return;
             }
+        }
+        rotations = pick.rotations(prevYaw[i], prevPitch[i], curYaw, curPitch, tickYaw[i], tickPitch[i], idlePossible,
+                yaws, pitches);
+        if (edgeTie.explains(this, i, faces[i], blockX[i], blockY[i], blockZ[i], eyeX[i], eyeBaseY[i] + lowestEye(i),
+                eyeBaseY[i] + highestEye(i), eyeZ[i], slack[i] - NUMERIC_SLACK + EdgeTie.SLACK + s.margin)) {
+            pass(0, s);
+            return;
         }
         failFace(player, s, behind, FaceClick.name(faces[i]), blockX[i], blockY[i], blockZ[i], behind + sl);
     }
@@ -292,6 +309,22 @@ public final class ScaffoldChecks extends ClickFamily
                     + "(yaw %.1f, pitch %.1f)", blockX[i], blockY[i], blockZ[i], miss, curYaw, curPitch));
         }
         return false;
+    }
+
+    // ---- rays for BridgeTurns and EdgeTie -------------------------------------------------------------------------------
+
+    /** Whether a ray from click {@code i}'s own eyes along the candidate rotations set last enters {@code box}. */
+    boolean enters(int i, Aabb box) {
+        ownEyes(i);
+        return rays(i, box, false) == 0.0D;
+    }
+
+    /** As {@link #enters(int, Aabb)} along the first {@code n} of these rotations instead. */
+    boolean enters(int i, Aabb box, float[] yawsIn, float[] pitchesIn, int n) {
+        System.arraycopy(yawsIn, 0, yaws, 0, n);
+        System.arraycopy(pitchesIn, 0, pitches, 0, n);
+        rotations = n;
+        return enters(i, box);
     }
 
     // ---- ScaffoldA-C, 1.9+: clicks only the eye of a lower pose explains ----------------------------------------------
@@ -453,6 +486,21 @@ public final class ScaffoldChecks extends ClickFamily
     /** ScaffoldI: block clicks whose excursion was decided (an exact return covered them or the window passed). */
     public long returnsJudged() {
         return looks.returnsJudged;
+    }
+
+    /** ScaffoldD's second rule: bridge blocks placed from the ground without shift while walking off the edge. */
+    public long bridgeBlocksJudged() {
+        return turns.judged;
+    }
+
+    /** ScaffoldD's second rule: judged bridge blocks hit only with their click tick's pitch. */
+    public long bridgeBlocksTurned() {
+        return turns.turnedBlocks;
+    }
+
+    /** ScaffoldD's second rule: the longest run of turned bridge blocks. */
+    public int longestBridgeRun() {
+        return turns.longest;
     }
 
     /** ScaffoldD: click ticks whose looks around them were judged. */
