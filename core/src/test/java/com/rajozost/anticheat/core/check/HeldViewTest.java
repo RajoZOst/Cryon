@@ -288,4 +288,64 @@ class HeldViewTest {
             }
         }
     }
+
+    /** A 1.9-1.21.1 player who walks about, stands still for 30 % of the time and fights every other half minute. */
+    private static void skippingIdleTicks(NetworkSimulation.Config c, int protocol, double line) {
+        c.protocol = protocol;
+        c.stepping = true;
+        c.idleShare = 0.3D;
+        c.fightIdleShare = 0.1D;
+        c.durationMs = 180_000;
+        c.fights = new long[][]{{20_000, 50_000}, {80_000, 110_000}, {140_000, 170_000}};
+        c.down.baseMs = c.up.baseMs = line / 2;
+        c.down.jitterMs = c.up.jitterMs = 5;
+    }
+
+    /**
+     * A client that sends no packet in an idle tick has no clock of its ticks, but its holds count as anyone's: each one
+     * is a new one, and no more than the line's when it holds as often in calm, also where only the answers of a player
+     * who stands still show it.
+     */
+    @Test
+    void badLinesOfAClientThatSkipsIdleTicksAreNotReported() {
+        for (int protocol : new int[]{340, 767}) {
+            for (double line : new double[]{20, 80, 300}) {
+                assertEquals(0, flags(CheckType.BACKTRACK_E, 20, c -> {
+                    skippingIdleTicks(c, protocol, line);
+                    c.down.loss = c.up.loss = 0.002;
+                }), protocol + ", " + line + " ms with loss");
+                assertEquals(0, flags(CheckType.BACKTRACK_E, 20, c -> {
+                    skippingIdleTicks(c, protocol, line);
+                    c.down.burstsPerSecond = 0.2;
+                }), protocol + ", " + line + " ms with pauses");
+            }
+        }
+    }
+
+    @Test
+    void aBacktrackThatSkipsIdleTicksIsCaught() {
+        for (int protocol : new int[]{340, 767}) {
+            for (double line : new double[]{20, 80, 150}) {
+                assertEquals(3, flags(CheckType.BACKTRACK_E, c -> {
+                    skippingIdleTicks(c, protocol, line);
+                    c.cheat = NetworkSimulation.Cheat.BACKTRACK;
+                    c.cheatMs = 200;
+                }), protocol + ", Backtrack at " + line + " ms");
+                assertEquals(3, flags(CheckType.BACKTRACK_E, c -> {
+                    skippingIdleTicks(c, protocol, line);
+                    c.cheat = NetworkSimulation.Cheat.SMART_BACKTRACK;
+                    c.cheatMs = c.cheatMinMs = 500;
+                    c.cheatChance = 0.25D;
+                }), protocol + ", now and then at " + line + " ms");
+            }
+            assertEquals(3, flags(CheckType.BACKTRACK_E, c -> {
+                skippingIdleTicks(c, protocol, 20);
+                c.cheat = NetworkSimulation.Cheat.BLINK;
+                c.cheatMs = 200;
+                c.cheatMinMs = 125;
+                c.blinkEveryMs = 1500;
+                c.blinkHoldsKeepAlives = c.blinkHoldsIncoming = c.blinkInFights = true;
+            }), protocol + ", lag switch");
+        }
+    }
 }

@@ -344,6 +344,7 @@ public final class PlayerContext implements ConnectionEvents, PlayerEvents {
             // An answer runs no tick.
             world.optionalTick();
         } else if (skipsTicks()) {
+            attacks.held.onSkippingClient(nanos);
             world.tick();
         } else {
             world.tick(attacks.held.freshSeqAtTick(nanos));
@@ -617,7 +618,7 @@ public final class PlayerContext implements ConnectionEvents, PlayerEvents {
             listeners.onTransactionAnomaly(anomaly, actionId, nanos);
         }
         if (latency.ackedSequence() != ackedBefore) {
-            attacks.held.onAnswer(latency.lastRttNanos(), nanos);
+            attacks.held.onAnswer(latency.lastRttNanos(), nanos, !skipsTicks());
             listeners.onTransactionAck(latency.ackedSequence(), latency.lastRttNanos(), nanos);
         }
         long later = latency.ignoredKeepAlive();

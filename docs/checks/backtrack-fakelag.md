@@ -657,6 +657,24 @@ Packet fuzzer: 0 failures of BacktrackE on 4,800 legit connections (3,000 of 1.8
 BlinkF; `sim-legit-net-300ms-loss` 1 → 0. Hit validation refuses a hit on a held
 view whatever its weight here, except the ones right after catching up (above).
 
+**Clients that skip idle ticks (2026-12-26, #469).** `STALL_WEIGHT` and `HoldRate` only ran in the ticks of a client that
+sends every one. For 1.9-1.21.1 every hold therefore passed for the same one: the second lost segment of a session
+counted fully, and a client that holds in its fights only was never told from its line. Such a client has no clock of
+its ticks, but the age of its oldest unanswered transaction is known whenever a packet comes: a flying packet, an attack
+or, while calm, an answer (a player who stands still sends nothing else). In a fight answers alone count for nothing: a
+game that froze answers first and ticks then, so its late answers are over when its next tick comes, as on 1.8.9. 1.8.9
+and 1.21.2+ (tick end) are unchanged.
+
+| Sessions BacktrackE confirms (network simulator, 3 min with 90 s of fighting, 20 seeds a line) | 1.8.9 | 1.12.2 / 1.21.1 before | Now |
+|---|---|---|---|
+| legit, 34 lines: 20-300 ms, jitter 5-40 ms, loss 0.2-4 %, pauses of 100-400 ms every 5-10 s | 0 of 680 | 45 / 50 of 680 | 0 / 0 |
+| legit, 30 min on clean 20-160 ms lines, loss 0.03-0.1 % (12 seeds) | 0 of 72 | 16 / 17 of 72 | 0 / 0 |
+
+No Backtrack or lag switch is confirmed in fewer sessions than before, and some in more (36 settings, 720 sessions a
+release: 14 / 13 more). The ones that hold now and then take as long as on 1.8.9: a lag switch of 200 ms on a 20 ms line
+12 → 34 s, 1.8.9 30 s. With 400 seeds on the worst lines (300 ms, loss 0.2-4 %) 9 of 2,400 sessions of 1.12.2 are
+confirmed, 2 of 1.8.9. `HeldViewTest`.
+
 ## FakeLagC
 
 Added 2026-11-16. Vape FakeLag Dynamic 300 sends its ticks at ~12 per second for up to 15 s while its backlog grows

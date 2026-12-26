@@ -35,10 +35,17 @@ final class HeldAnswers {
     void onArrival(long nanos, boolean everyTick) {
         long dated = uplink.onPacketInTick(nanos);
         arrivalDated = everyTick ? dated : nanos;
+        if (!everyTick) {
+            onSkippingClient(nanos);
+        }
     }
 
-    /** An own transaction was answered with this round trip. */
-    void onAnswer(long rttNanos, long nanos) {
+    /** An own transaction was answered with this round trip. {@code everyTick}: as in {@link #onArrival}. */
+    void onAnswer(long rttNanos, long nanos, boolean everyTick) {
+        if (!everyTick && calmJitter.calm(nanos)) {
+            // Standing still it sends nothing else: a hold shows when its answers come.
+            onWait(nanos, rttNanos, true);
+        }
         calmJitter.onAnswer(rttNanos, nanos);
         uplink.onAnswer(nanos, nanos - rttNanos, latency.floorNanos(nanos));
     }
@@ -91,14 +98,39 @@ final class HeldAnswers {
             paused = fresh > acked || calm && window > FreshWindow.unknownWindowNanos
                     && latency.sequenceSentBy(dated - floor - FreshWindow.unknownWindowNanos) > acked;
         }
-        boolean held = fresh > acked;
+        onHold(nanos, calm, fresh > acked, paused);
+        return fresh;
+    }
+
+    /**
+     * A flying packet or an attack of a client that skips idle ticks. No clock tells how many ticks it ran, so nothing
+     * is dated, but its holds are counted all the same.
+     */
+    void onSkippingClient(long nanos) {
+        onWait(nanos, latency.oldestPendingAgeNanos(nanos), calmJitter.calm(nanos));
+    }
+
+    /** {@link #freshSeqAtTick} without the tick: an answer has waited {@code waited} so far. */
+    private void onWait(long nanos, long waited, boolean calm) {
+        long floor = latency.floorNanos(nanos);
+        boolean held = false;
+        boolean paused = false;
+        if (floor >= 0 && waited > floor + FreshWindow.freshToleranceNanos) {
+            long window = FreshWindow.nanos(latency, calmJitter, nanos, floor);
+            held = waited >= floor + window;
+            paused = held || calm && window > FreshWindow.unknownWindowNanos
+                    && waited >= floor + FreshWindow.unknownWindowNanos;
+        }
+        onHold(nanos, calm, held, paused);
+    }
+
+    private void onHold(long nanos, boolean calm, boolean held, boolean paused) {
         if (held && !heldTick) {
             heldSerial++;
         }
         holdRate.onTick(nanos, calm, paused && !pausedTick);
         pausedTick = paused;
         heldTick = held;
-        return fresh;
     }
 
     /**
