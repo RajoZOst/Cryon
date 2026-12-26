@@ -52,7 +52,11 @@ class LiveShieldTest {
             }
             Told target = new Told(TARGET, 11L, true);
             join(server, target, 300.5);
-            server.command("give " + TARGET + " " + ENDER_PEARL + " 11");
+            server.command("give " + TARGET + " ender_pearl 11"); // vanilla's command knows no item by its number
+            await("the target holds the pearls", () -> {
+                int[] hand = target.inventory[36 + target.heldSlot];
+                return hand != null && hand[0] == ENDER_PEARL && hand[1] == 11;
+            });
             server.command("effect " + TARGET + " 7 1 0"); // 6 damage; peaceful gives one back per second
             await("the target is hurt", () -> target.of("health").stream().anyMatch(h -> (Float) h < 16.0F));
 
