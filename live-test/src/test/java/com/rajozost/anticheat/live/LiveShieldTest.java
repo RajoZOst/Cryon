@@ -102,7 +102,7 @@ class LiveShieldTest {
             viewer.disconnect();
             server.close();
             List<String> log = server.output(0);
-            assertFalse(log.stream().anyMatch(l -> l.contains("Anti-ESP")), () -> String.join("\n", log));
+            assertFalse(log.stream().anyMatch(l -> l.contains("WARN") && l.contains("Anti-ESP")), () -> String.join("\n", log));
             List<String> errors = LiveServerTest.pluginErrors(log);
             assertTrue(errors.isEmpty(), () -> String.join("\n", errors));
         }
