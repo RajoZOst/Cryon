@@ -107,6 +107,16 @@ class TimerModernClientTest {
         caught("timer 0.8", 60, c -> c.timer = 0.8D);
     }
 
+    /**
+     * Standing still sends nothing for up to a second, like a freeze, but the client answers meanwhile: its timer does
+     * not dip afterwards (1.9-1.12.1), so there is no slowness to allow for.
+     */
+    @Test
+    void standingStillDoesNotHideASlowTimer() {
+        caught("timer 0.9", 40, c -> c.timer = 0.9D);
+        caught("3 ticks at 0.45x, 5 at 1.5x", 100, c -> c.pattern = new double[][]{{35, 1.0D}, {3, 0.45D}, {5, 1.5D}});
+    }
+
     /** A right click gives TimerB a tick back only when nothing shows that its tick sent a packet of its own. */
     @Test
     void usesDoNotHideASlowTimer() {

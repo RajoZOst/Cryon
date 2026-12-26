@@ -111,8 +111,9 @@ final class AnswerFrames {
     /**
      * How far apart the client's frames were, from the arrival gap before each answer: a frame answers everything that
      * waited, and the answer before the gap may have come late by as much as its round trip was above the lowest.
+     * Returns that bound for this answer.
      */
-    void onAnswer(long nanos, long rtt, long lowestRtt) {
+    long onAnswer(long nanos, long rtt, long lowestRtt) {
         long bound = answers == 0 ? length.scaled(FastTicks.CATCH_UP_NANOS)
                 : nanos - answerNanos + Math.max(0L, answerRtt - lowestRtt);
         if (answers == 0 || nanos - placeNanos > SAME_ANSWERS_NANOS) {
@@ -128,6 +129,7 @@ final class AnswerFrames {
         }
         answerNanos = nanos;
         answerRtt = rtt;
+        return bound;
     }
 
     /**
