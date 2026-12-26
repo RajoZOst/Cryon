@@ -420,7 +420,9 @@ public final class InteractChecks extends ClickFamily
         returns.click(now, dug && !blind);
         CheckSettings s = settings(CheckType.INTERACT_D);
         int covered = returns.covered(now, s.margin);
-        if (covered == 0 || !s.enabled) {
+        // Silent rotations look at the block they dig. A hand that looked elsewhere digs its block again on the way back to
+        // it, close to the look it left, and may stop on that look (#469).
+        if (covered == 0 || !returns.turnedToClick() || !s.enabled) {
             return;
         }
         double weight = returns.weight(now);
