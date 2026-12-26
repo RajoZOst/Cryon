@@ -1650,6 +1650,15 @@ final class PacketFuzzer {
         }
     }
 
+    /**
+     * The other player's tick, also while ours loads its world ({@code Player.isAlwaysTicking}): its interpolation step,
+     * and a new scale counts from here on ({@code LivingEntity.tick}: {@code refreshDirtyAttributes}).
+     */
+    private void tickTarget() {
+        target.tick();
+        cTargetScale = cTargetNextScale;
+    }
+
     private void clientTick(long ct, int index) {
         long at = ct;
         if (lateAnswer != null && --lateIn <= 0) {
@@ -1665,7 +1674,7 @@ final class PacketFuzzer {
             if (++waited >= Protocols.worldLoadTicks(protocol) - 1) {
                 loading = 0;
             }
-            target.tick();
+            tickTarget();
             if (tickEnd && !teleportAnswered) {
                 send(at, endsTick(Pk.flying(false, 0, 0, 0, false, 0, 0, false)));
             }
@@ -1691,7 +1700,7 @@ final class PacketFuzzer {
         }
         if (deadTicks >= 0) {
             deadTick(at);
-            target.tick();
+            tickTarget();
             return;
         }
         // PlayerControllerMP.updateController, before the tick's keys: the slot chosen last tick goes out now.
@@ -1772,11 +1781,9 @@ final class PacketFuzzer {
             windowTick(at);
         }
         move(at);
-        // The other player's interpolation step, after ours (it joined later, so it is later in the entity list).
-        target.tick();
-        // LivingEntity.tick: refreshDirtyAttributes, the new scale from here on.
-        cTargetScale = cTargetNextScale;
         selfScale = selfNextScale;
+        // After ours: it joined later, so it is later in the entity list.
+        tickTarget();
         show();
         headYaw = yaw;
     }
