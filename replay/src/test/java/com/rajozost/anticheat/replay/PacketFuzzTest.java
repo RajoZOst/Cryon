@@ -117,12 +117,6 @@ class PacketFuzzTest {
     /** Open false positives the fuzzer found, by check id (see {@link Known}). */
     static final Map<String, Known> KNOWN = new TreeMap<>();
 
-    static {
-        KNOWN.put("BacktrackF", new Known(1, "an uplink stall while the target turns: one failure, nothing confirmed"));
-        KNOWN.put("HitSelectB", new Known(1, "#469: clicks at random came within a tick of being hit in 3 engagements in a row:"
-                + " one failure, nothing confirmed"));
-    }
-
     /**
      * A client version: its protocol, for 1.21.2+ whether ViaVersion 5.13+ ends its ticks, for one that skips idle ticks
      * whether ViaVersion on the proxy fills them, and the server it is on; with {@link #teleports}, one the server

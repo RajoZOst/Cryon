@@ -445,6 +445,16 @@ own 50 ms clock. They are now judged (only flags) instead of skipped:
   water (0.025 a tick, under the threshold), which skip ticks: 2 of 300 fuzzer version seeds (1.14.4 and 1.9, both
   hovering) failed TimerB.
 
+- **A version named late (2026-12-26, #469).** A proxy names the version up to 2 s after the join. Until then the
+  translator's packets for skipped ticks counted as a 1.8 client's own ticks, so a client that froze while it loaded the
+  world stood far ahead with a full buffer, and its first late packet after that was a confirmed TimerA flag (`proxied`
+  seeds 7015073, 7030351). Once the version is named, both rules start again as at a join and every rule empties the
+  buffer it filled under the wrong release (`SubCheck.forget`).
+- **Held by a teleport per tick (2026-12-26, #469).** The first tick after a teleport ends in the same place, in the air
+  as it has no motion yet, and its packet passes for the answer to the next teleport there. The tick after it finds the
+  ground again, so its status-only packet looked like one that changes nothing, sent before the translator could have
+  (`teleports` seed 7000681 on a slow PC). One such packet per answer is the client's own (`ExtraTicks.ownGround`).
+
 Measured (`TimerSkippedTicksTest`, 1.12.2 client at 60 fps, idle/walk/jump/fall, ping/jitter 20/0, 80/40, 150/80,
 300/200 ms, with and without ViaVersion's filler, 3 seeds x 300 s): 0 failures. Timer 1.05 while moving: TimerA 111
 with or without the filler. Timer 0.6 while falling: TimerB 104 (112 before the free-fall proof, which
