@@ -9,7 +9,9 @@ import com.rajozost.anticheat.core.check.CheckType;
 import com.rajozost.anticheat.core.check.Violation;
 import com.rajozost.anticheat.core.sim.NetworkSimulation;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Random;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -35,12 +37,19 @@ class SplitHoldTest {
         /** The client's ticks run in the first frame after this many ms of each 50. */
         double tickPhaseMs = 20;
         boolean attacks = true;
+        /** A 1.12.2 player who stands still: it hits every 13th tick and sends its position every 20th, no more. */
+        boolean still;
+        /** Each packet to the server takes up to this much longer, and none overtakes another. */
+        double upJitterMs;
 
         private double frame(double at) {
             return firstFrameMs + Math.ceil((at - firstFrameMs) / frameMs) * frameMs;
         }
 
         BacktrackWaitChecks run(int ticks) {
+            if (still) {
+                ctx.clientVersion(0, 340);
+            }
             ctx.addListeners(checks);
             ctx.serverSpawnPlayer(0, TARGET, 64, 2048, 0);
             List<double[]> events = new ArrayList<>(); // time, order, kind, value
@@ -56,8 +65,19 @@ class SplitHoldTest {
                 events.add(new double[]{sent + 20, 1, 2, id - 1});
                 events.add(new double[]{frame(t + 20 + tickPhaseMs) + 20, 2, 3, k});
             }
-            events.sort((a, b) -> a[0] != b[0] ? Double.compare(a[0], b[0]) : a[1] != b[1]
-                    ? Double.compare(a[1], b[1]) : a[2] == 2 ? Double.compare(b[3], a[3]) : 0);
+            Comparator<double[]> order = (a, b) -> a[0] != b[0] ? Double.compare(a[0], b[0]) : a[1] != b[1]
+                    ? Double.compare(a[1], b[1]) : a[2] == 2 ? Double.compare(b[3], a[3]) : 0;
+            events.sort(order);
+            if (upJitterMs > 0) {
+                Random random = new Random((long) (firstFrameMs * 1000));
+                double last = 0;
+                for (double[] e : events) {
+                    if (e[2] >= 2) {
+                        e[0] = last = Math.max(last, e[0] + random.nextDouble() * upJitterMs);
+                    }
+                }
+                events.sort(order);
+            }
             for (double[] e : events) {
                 long nanos = (long) (e[0] * MS);
                 switch ((int) e[2]) {
@@ -72,11 +92,13 @@ class SplitHoldTest {
                         ctx.clientTransaction(nanos, 0, (short) e[3], true);
                         break;
                     default:
-                        if (attacks) {
+                        if (attacks && (!still || e[3] % 13 == 0)) {
                             ctx.clientSwing(nanos);
                             ctx.clientAttack(nanos, TARGET);
                         }
-                        ctx.clientFlying(nanos, true, 0, 64, 0, true, 0, 0, true);
+                        if (!still || e[3] % 20 == 0) {
+                            ctx.clientFlying(nanos, true, 0, 64, 0, !still || e[3] == 0, 0, 0, true);
+                        }
                 }
             }
             return checks;
@@ -95,12 +117,23 @@ class SplitHoldTest {
      */
     @Test
     void holdAfterTheMovesFailsAtAnyLength() {
+        holdAfterTheMovesFails(false);
+    }
+
+    /** The same for a 1.12.2 player who stands still: the few ticks it sends tell its frames from a slow client's. */
+    @Test
+    void holdAfterTheMovesFailsWhileThePlayerStandsStill() {
+        holdAfterTheMovesFails(true);
+    }
+
+    private static void holdAfterTheMovesFails(boolean still) {
         for (double hold : new double[]{30, 35, 45, 60, 100, 200}) {
             StringBuilder passed = new StringBuilder();
             int seen = 0;
             for (double phase = 2.5; phase < 50; phase += 5) {
                 double p = phase;
                 BacktrackWaitChecks c = line(l -> {
+                    l.still = still;
                     l.holdMs = hold;
                     l.tickPhaseMs = p;
                 });
@@ -131,6 +164,34 @@ class SplitHoldTest {
                     });
                     assertEquals(0, c.failures(), frame + " ms frames from " + f + ", gap " + gap);
                     assertTrue(c.splitJudged() > 400);
+                }
+            }
+        }
+    }
+
+    /**
+     * A 1.9-1.21.1 player who stands still sends nothing in most of its ticks: that its frames run them shows only now
+     * and then ({@code filled} seed 6001948, #469).
+     */
+    @Test
+    void framesInStepNeverFailAPlayerWhoStandsStill() {
+        for (double jitter : new double[]{0, 5, 15}) {
+            for (double frame : jitter > 0 ? new double[]{50, 100}
+                    : new double[]{50, 100, 49.8, 50.3, 48, 52, 99.5, 200.0 / 3, 100.0 / 3, 25, 16.6}) {
+                for (double first = 0; first < frame; first += frame / 11) {
+                    for (double gap : new double[]{1, 7, 15}) {
+                        double f = first;
+                        BacktrackWaitChecks c = line(l -> {
+                            l.still = true;
+                            l.frameMs = frame;
+                            l.firstFrameMs = f;
+                            l.gapMs = gap;
+                            l.upJitterMs = jitter;
+                        });
+                        assertEquals(0, c.failures(), frame + " ms frames from " + f + ", gap " + gap + ", jitter "
+                                + jitter);
+                        assertTrue(c.splitJudged() > 400);
+                    }
                 }
             }
         }

@@ -20,7 +20,7 @@ import java.util.function.Supplier;
  */
 public final class BacktrackWaitChecks extends CheckFamily
         implements PlayerContext.TransactionListener, PlayerContext.EntityMoveListener,
-        PlayerContext.TickListener, AttackListener {
+        PlayerContext.TickListener, PlayerContext.LeftClickListener, AttackListener {
 
     /** Attacked players whose move chain is kept. */
     static final int TARGETS = 4;
@@ -230,6 +230,14 @@ public final class BacktrackWaitChecks extends CheckFamily
         arrived(nanos);
         lastTick = nanos;
         split.onClientTick(nanos);
+    }
+
+    /** A client that skips idle ticks may send nothing else in the tick of an attack. */
+    @Override
+    public void onAttackClick(PlayerContext player, int entityId, long nanos) {
+        if (player.skipsTicks()) {
+            split.onClientTick(nanos);
+        }
     }
 
     public long pairs() {
